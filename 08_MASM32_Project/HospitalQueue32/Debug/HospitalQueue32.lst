@@ -1,0 +1,2641 @@
+Microsoft (R) Macro Assembler Version 14.51.36252.0	    12/17/26 13:09:08
+hospital_queue_32.asm					     Page 1 - 1
+
+
+				; =============================================================================
+				; Project Title : Hospital Queue Management System (Simplified 32-bit MASM)
+				; Course        : Computer Organization and Assembly Language (CS-226L)
+				; University    : Air University, Islamabad
+				; Environment   : Microsoft Visual Studio / MASM 32-bit / Irvine32 Library
+				; =============================================================================
+				
+				INCLUDE Irvine32.inc
+			      C ; Include file for Irvine32.lib             (Irvine32.inc)
+			      C 
+			      C ;OPTION CASEMAP:NONE		; optional: make identifiers case-sensitive
+			      C 
+			      C INCLUDE SmallWin.inc		; MS-Windows prototypes, structures, and constants
+			      C .NOLIST
+			      C .LIST
+			      C 
+			      C INCLUDE VirtualKeys.inc
+			      C ; VirtualKeys.inc
+			      C .NOLIST
+			      C .LIST
+			      C 
+			      C 
+			      C .NOLIST
+			      C .LIST
+			      C 
+				
+				; =============================================================================
+				; CONSTANTS
+				; =============================================================================
+ = 0000000A			MAX_SIZE        EQU 10                  ; Capacity per priority queue
+ = 00000063			MAX_TOKEN       EQU 99                  ; Token wraparound limit (1..99)
+ = 00000064			MAX_PATIENTS    EQU 100                 ; Maximum patient records
+ = 00000004			NUM_DOCTORS     EQU 4                   ; Fixed number of hardcoded doctors
+ = 00000020			NAME_LEN        EQU 32                  ; Max patient name length
+ = 00000040			BUF_LEN         EQU 64                  ; Input buffer length
+				
+ = 00000000			STATUS_WAITING  EQU 0
+ = 00000001			STATUS_SERVED   EQU 1
+ = 00000002			STATUS_CANCEL   EQU 2
+				
+ = 32335148			SAVE_MAGIC_VAL  EQU 32335148h           ; 'HQ32' file signature
+				
+				; =============================================================================
+				; PATIENT RECORD STRUCTURE
+				; =============================================================================
+ 00000034			PATIENT STRUCT
+ 00000000  00000000		    id          DWORD 0                 ; Numeric ID (1 -> P001)
+ 00000004  00000000		    token       DWORD 0                 ; Queue token (1..99)
+ 00000008  00000000		    age         DWORD 0                 ; Patient age (0..150)
+ 0000000C  FFFFFFFF		    doctor_idx  SDWORD -1               ; Assigned doctor index (0..3 or -1)
+ 00000010  4E			    priority    BYTE 'N'                ; 'E'=Emergency, 'U'=Urgent, 'N'=Normal
+ 00000011  00			    status      BYTE STATUS_WAITING     ; 0=Waiting, 1=Served, 2=Cancelled
+ 00000012  4F			    gender      BYTE 'O'                ; 'M', 'F', or 'O'
+ 00000013  00			    pad         BYTE 0                  ; Alignment byte
+ 00000014  00000020 [		    p_name      BYTE NAME_LEN DUP(0)    ; Patient name
+	    00
+	   ]
+				PATIENT ENDS
+				
+				; =============================================================================
+				; DATA SEGMENT
+				; =============================================================================
+ 00000000			.DATA
+				
+				    ; --- Persistent Data Block (Saved/Loaded as one block) ---
+ 00000000			    save_start      LABEL BYTE
+ 00000000 32335148		    save_magic      DWORD SAVE_MAGIC_VAL
+ 00000004 00000001		    next_patient_id DWORD 1             ; Next unique ID (1 -> P001)
+ 00000008 00000001		    next_token      DWORD 1             ; Next queue token (1..99)
+ 0000000C 00000000		    total_served    DWORD 0             ; Served patient counter
+ 00000010 00000000		    total_cancelled DWORD 0             ; Cancelled patient counter
+ 00000014 00000000		    patient_count   DWORD 0             ; Total registered patients
+				
+				    ; Three circular FIFO queues storing patient record indices (0..99)
+ 00000018 00000000		    emerg_head      DWORD 0
+ 0000001C 00000000		    emerg_count     DWORD 0
+ 00000020  0000000A [		    emerg_queue     DWORD MAX_SIZE DUP(0)
+	    00000000
+	   ]
+				
+ 00000048 00000000		    urgent_head     DWORD 0
+ 0000004C 00000000		    urgent_count    DWORD 0
+ 00000050  0000000A [		    urgent_queue    DWORD MAX_SIZE DUP(0)
+	    00000000
+	   ]
+				
+ 00000078 00000000		    normal_head     DWORD 0
+ 0000007C 00000000		    normal_count    DWORD 0
+ 00000080  0000000A [		    normal_queue    DWORD MAX_SIZE DUP(0)
+	    00000000
+	   ]
+				
+				    ; Hardcoded Doctors Availability & Assigned Patient Index
+ 000000A8 01 01 01 01		    doc_avail       BYTE 1, 1, 1, 1     ; 1 = Available, 0 = Busy
+ 000000AC FFFFFFFF		    doc_patient     SDWORD -1, -1, -1, -1
+	   FFFFFFFF
+	   FFFFFFFF
+	   FFFFFFFF
+				
+ 000000BC  00000064 [		    patients        PATIENT MAX_PATIENTS DUP(<>)
+	    00000000
+	    00000000
+	    00000000
+	    FFFFFFFF 4E
+	    00 4F 00
+	    00000020 [
+	     00
+	    ]
+	   ]
+ 0000150C			    save_end        LABEL BYTE
+				
+				    ; --- Hardcoded Doctor Names (Read-Only) ---
+ 0000150C 44 72 2E 20 41	    doc0_str        BYTE "Dr. Ahmed - General Physician", 0
+	   68 6D 65 64 20
+	   2D 20 47 65 6E
+	   65 72 61 6C 20
+	   50 68 79 73 69
+	   63 69 61 6E 00
+ 0000152A 44 72 2E 20 53	    doc1_str        BYTE "Dr. Sara  - Cardiologist", 0
+	   61 72 61 20 20
+	   2D 20 43 61 72
+	   64 69 6F 6C 6F
+	   67 69 73 74 00
+ 00001543 44 72 2E 20 41	    doc2_str        BYTE "Dr. Ali   - Neurologist", 0
+	   6C 69 20 20 20
+	   2D 20 4E 65 75
+	   72 6F 6C 6F 67
+	   69 73 74 00
+ 0000155B 44 72 2E 20 48	    doc3_str        BYTE "Dr. Hina  - Orthopedic", 0
+	   69 6E 61 20 20
+	   2D 20 4F 72 74
+	   68 6F 70 65 64
+	   69 63 00
+ 00001572 0000150C R		    doc_names       DWORD OFFSET doc0_str, OFFSET doc1_str
+	   0000152A R
+ 0000157A  00001543 R		                    DWORD OFFSET doc2_str, OFFSET doc3_str
+	   0000155B R
+				
+				    ; --- File I/O ---
+ 00001582 68 6F 73 70 69	    data_filename   BYTE "hospital_data.dat", 0
+	   74 61 6C 5F 64
+	   61 74 61 2E 64
+	   61 74 00
+ 00001594 00000000		    file_handle     HANDLE ?
+				
+				    ; --- Input & Temporary Buffers ---
+ 00001598  00000040 [		    input_buf       BYTE BUF_LEN DUP(0)
+	    00
+	   ]
+ 000015D8  00000020 [		    tmp_name        BYTE NAME_LEN DUP(0)
+	    00
+	   ]
+ 000015F8 00000000		    tmp_age         DWORD 0
+ 000015FC 4F			    tmp_gender      BYTE 'O'
+ 000015FD 4E			    tmp_prio        BYTE 'N'
+				
+				    ; --- Banner & 10-Option Main Menu ---
+ 000015FE 0D 0A			    banner_msg      BYTE 0Dh, 0Ah
+ 00001600  3D 3D 3D 3D 3D	                    BYTE "====================================================", 0Dh, 0Ah
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 0D 0A
+ 00001636  20 20 20 20 20	                    BYTE "        HOSPITAL QUEUE MANAGEMENT SYSTEM", 0Dh, 0Ah
+	   20 20 20 48 4F
+	   53 50 49 54 41
+	   4C 20 51 55 45
+	   55 45 20 4D 41
+	   4E 41 47 45 4D
+	   45 4E 54 20 53
+	   59 53 54 45 4D
+	   0D 0A
+ 00001660  20 20 20 20 20	                    BYTE "        Air University - COAL Lab (CS-226L)", 0Dh, 0Ah
+	   20 20 20 41 69
+	   72 20 55 6E 69
+	   76 65 72 73 69
+	   74 79 20 2D 20
+	   43 4F 41 4C 20
+	   4C 61 62 20 28
+	   43 53 2D 32 32
+	   36 4C 29 0D 0A
+ 0000168D  3D 3D 3D 3D 3D	                    BYTE "====================================================", 0Dh, 0Ah, 0
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 0D 0A 00
+				
+ 000016C4 0D 0A			    menu_msg        BYTE 0Dh, 0Ah
+ 000016C6  2D 2D 2D 2D 2D	                    BYTE "-------------------- MAIN MENU ---------------------", 0Dh, 0Ah
+	   2D 2D 2D 2D 2D
+	   2D 2D 2D 2D 2D
+	   2D 2D 2D 2D 2D
+	   20 4D 41 49 4E
+	   20 4D 45 4E 55
+	   20 2D 2D 2D 2D
+	   2D 2D 2D 2D 2D
+	   2D 2D 2D 2D 2D
+	   2D 2D 2D 2D 2D
+	   2D 2D 0D 0A
+ 000016FC  20 20 20 31 2E	                    BYTE "   1. Register New Patient", 0Dh, 0Ah
+	   20 52 65 67 69
+	   73 74 65 72 20
+	   4E 65 77 20 50
+	   61 74 69 65 6E
+	   74 0D 0A
+ 00001718  20 20 20 32 2E	                    BYTE "   2. Call Next Patient", 0Dh, 0Ah
+	   20 43 61 6C 6C
+	   20 4E 65 78 74
+	   20 50 61 74 69
+	   65 6E 74 0D 0A
+ 00001731  20 20 20 33 2E	                    BYTE "   3. View Waiting Queues", 0Dh, 0Ah
+	   20 56 69 65 77
+	   20 57 61 69 74
+	   69 6E 67 20 51
+	   75 65 75 65 73
+	   0D 0A
+ 0000174C  20 20 20 34 2E	                    BYTE "   4. Search Patient", 0Dh, 0Ah
+	   20 53 65 61 72
+	   63 68 20 50 61
+	   74 69 65 6E 74
+	   0D 0A
+ 00001762  20 20 20 35 2E	                    BYTE "   5. Cancel Patient Registration", 0Dh, 0Ah
+	   20 43 61 6E 63
+	   65 6C 20 50 61
+	   74 69 65 6E 74
+	   20 52 65 67 69
+	   73 74 72 61 74
+	   69 6F 6E 0D 0A
+ 00001785  20 20 20 36 2E	                    BYTE "   6. Assign Doctor", 0Dh, 0Ah
+	   20 41 73 73 69
+	   67 6E 20 44 6F
+	   63 74 6F 72 0D
+	   0A
+ 0000179A  20 20 20 37 2E	                    BYTE "   7. View Doctor's Patients", 0Dh, 0Ah
+	   20 56 69 65 77
+	   20 44 6F 63 74
+	   6F 72 27 73 20
+	   50 61 74 69 65
+	   6E 74 73 0D 0A
+ 000017B8  20 20 20 38 2E	                    BYTE "   8. Hospital Statistics Dashboard", 0Dh, 0Ah
+	   20 48 6F 73 70
+	   69 74 61 6C 20
+	   53 74 61 74 69
+	   73 74 69 63 73
+	   20 44 61 73 68
+	   62 6F 61 72 64
+	   0D 0A
+ 000017DD  20 20 20 39 2E	                    BYTE "   9. Save Records", 0Dh, 0Ah
+	   20 53 61 76 65
+	   20 52 65 63 6F
+	   72 64 73 0D 0A
+ 000017F1  20 20 31 30 2E	                    BYTE "  10. Exit System", 0Dh, 0Ah
+	   20 45 78 69 74
+	   20 53 79 73 74
+	   65 6D 0D 0A
+ 00001804  2D 2D 2D 2D 2D	                    BYTE "----------------------------------------------------", 0Dh, 0Ah
+	   2D 2D 2D 2D 2D
+	   2D 2D 2D 2D 2D
+	   2D 2D 2D 2D 2D
+	   2D 2D 2D 2D 2D
+	   2D 2D 2D 2D 2D
+	   2D 2D 2D 2D 2D
+	   2D 2D 2D 2D 2D
+	   2D 2D 2D 2D 2D
+	   2D 2D 2D 2D 2D
+	   2D 2D 0D 0A
+ 0000183A  45 6E 74 65 72	                    BYTE "Enter choice (1-10): ", 0
+	   20 63 68 6F 69
+	   63 65 20 28 31
+	   2D 31 30 29 3A
+	   20 00
+				
+				    ; --- Prompts & Validation Messages ---
+ 00001850 45 6E 74 65 72	    name_prompt     BYTE "Enter patient name: ", 0
+	   20 70 61 74 69
+	   65 6E 74 20 6E
+	   61 6D 65 3A 20
+	   00
+ 00001865 45 6E 74 65 72	    age_prompt      BYTE "Enter age (0-150): ", 0
+	   20 61 67 65 20
+	   28 30 2D 31 35
+	   30 29 3A 20 00
+ 00001879 45 6E 74 65 72	    gender_prompt   BYTE "Enter gender (M/F/O): ", 0
+	   20 67 65 6E 64
+	   65 72 20 28 4D
+	   2F 46 2F 4F 29
+	   3A 20 00
+ 00001890 45 6E 74 65 72	    prio_prompt     BYTE "Enter priority (E = Emergency, U = Urgent, N = Normal): ", 0
+	   20 70 72 69 6F
+	   72 69 74 79 20
+	   28 45 20 3D 20
+	   45 6D 65 72 67
+	   65 6E 63 79 2C
+	   20 55 20 3D 20
+	   55 72 67 65 6E
+	   74 2C 20 4E 20
+	   3D 20 4E 6F 72
+	   6D 61 6C 29 3A
+	   20 00
+ 000018C9 53 65 61 72 63	    search_mode_p   BYTE "Search by: (1) Patient ID  (2) Queue Token : ", 0
+	   68 20 62 79 3A
+	   20 28 31 29 20
+	   50 61 74 69 65
+	   6E 74 20 49 44
+	   20 20 28 32 29
+	   20 51 75 65 75
+	   65 20 54 6F 6B
+	   65 6E 20 3A 20
+	   00
+ 000018F7 45 6E 74 65 72	    search_prompt   BYTE "Enter Patient ID (e.g., P001 or 1) or Token # (1-99): ", 0
+	   20 50 61 74 69
+	   65 6E 74 20 49
+	   44 20 28 65 2E
+	   67 2E 2C 20 50
+	   30 30 31 20 6F
+	   72 20 31 29 20
+	   6F 72 20 54 6F
+	   6B 65 6E 20 23
+	   20 28 31 2D 39
+	   39 29 3A 20 00
+				
+ 0000192E 49 6E 76 61 6C	    inv_choice_m    BYTE "Invalid choice! Please enter 1 to 10.", 0Dh, 0Ah, 0
+	   69 64 20 63 68
+	   6F 69 63 65 21
+	   20 50 6C 65 61
+	   73 65 20 65 6E
+	   74 65 72 20 31
+	   20 74 6F 20 31
+	   30 2E 0D 0A 00
+ 00001956 49 6E 76 61 6C	    inv_num_m       BYTE "Invalid number! Please try again.", 0Dh, 0Ah, 0
+	   69 64 20 6E 75
+	   6D 62 65 72 21
+	   20 50 6C 65 61
+	   73 65 20 74 72
+	   79 20 61 67 61
+	   69 6E 2E 0D 0A
+	   00
+ 0000197A 49 6E 70 75 74	    empty_str_m     BYTE "Input cannot be empty. Please try again.", 0Dh, 0Ah, 0
+	   20 63 61 6E 6E
+	   6F 74 20 62 65
+	   20 65 6D 70 74
+	   79 2E 20 50 6C
+	   65 61 73 65 20
+	   74 72 79 20 61
+	   67 61 69 6E 2E
+	   0D 0A 00
+ 000019A5 49 6E 76 61 6C	    inv_age_m       BYTE "Invalid age! Enter 0 to 150.", 0Dh, 0Ah, 0
+	   69 64 20 61 67
+	   65 21 20 45 6E
+	   74 65 72 20 30
+	   20 74 6F 20 31
+	   35 30 2E 0D 0A
+	   00
+ 000019C4 49 6E 76 61 6C	    inv_gender_m    BYTE "Invalid gender! Enter M, F, or O.", 0Dh, 0Ah, 0
+	   69 64 20 67 65
+	   6E 64 65 72 21
+	   20 45 6E 74 65
+	   72 20 4D 2C 20
+	   46 2C 20 6F 72
+	   20 4F 2E 0D 0A
+	   00
+ 000019E8 49 6E 76 61 6C	    inv_prio_m      BYTE "Invalid priority! Enter E, U, or N.", 0Dh, 0Ah, 0
+	   69 64 20 70 72
+	   69 6F 72 69 74
+	   79 21 20 45 6E
+	   74 65 72 20 45
+	   2C 20 55 2C 20
+	   6F 72 20 4E 2E
+	   0D 0A 00
+ 00001A0E 50 61 74 69 65	    db_full_m       BYTE "Patient database full (max 100)!", 0Dh, 0Ah, 0
+	   6E 74 20 64 61
+	   74 61 62 61 73
+	   65 20 66 75 6C
+	   6C 20 28 6D 61
+	   78 20 31 30 30
+	   29 21 0D 0A 00
+ 00001A31 53 65 6C 65 63	    queue_full_m    BYTE "Selected priority queue is full (max 10)!", 0Dh, 0Ah, 0
+	   74 65 64 20 70
+	   72 69 6F 72 69
+	   74 79 20 71 75
+	   65 75 65 20 69
+	   73 20 66 75 6C
+	   6C 20 28 6D 61
+	   78 20 31 30 29
+	   21 0D 0A 00
+				
+				    ; --- Output & Status Strings ---
+ 00001A5D 52 65 67 69 73	    reg_ok_1        BYTE "Registered! ID: ", 0
+	   74 65 72 65 64
+	   21 20 49 44 3A
+	   20 00
+ 00001A6E 20 7C 20 54 6F	    reg_ok_2        BYTE " | Token #", 0
+	   6B 65 6E 20 23
+	   00
+ 00001A79 20 2D 3E 20 41	    reg_ok_3        BYTE " -> Added to queue (Count: ", 0
+	   64 64 65 64 20
+	   74 6F 20 71 75
+	   65 75 65 20 28
+	   43 6F 75 6E 74
+	   3A 20 00
+ 00001A95 29 0D 0A 00		    close_paren     BYTE ")", 0Dh, 0Ah, 0
+				
+ 00001A99 3E 3E 20 4E 4F	    call_emerg_m    BYTE ">> NOW SERVING [EMERGENCY] - ", 0
+	   57 20 53 45 52
+	   56 49 4E 47 20
+	   5B 45 4D 45 52
+	   47 45 4E 43 59
+	   5D 20 2D 20 00
+ 00001AB7 3E 3E 20 4E 4F	    call_urgent_m   BYTE ">> NOW SERVING [URGENT]    - ", 0
+	   57 20 53 45 52
+	   56 49 4E 47 20
+	   5B 55 52 47 45
+	   4E 54 5D 20 20
+	   20 20 2D 20 00
+ 00001AD5 3E 3E 20 4E 4F	    call_normal_m   BYTE ">> NOW SERVING [NORMAL]    - ", 0
+	   57 20 53 45 52
+	   56 49 4E 47 20
+	   5B 4E 4F 52 4D
+	   41 4C 5D 20 20
+	   20 20 2D 20 00
+ 00001AF3 4E 6F 20 70 61	    no_wait_msg     BYTE "No patients waiting in any queue.", 0Dh, 0Ah, 0
+	   74 69 65 6E 74
+	   73 20 77 61 69
+	   74 69 6E 67 20
+	   69 6E 20 61 6E
+	   79 20 71 75 65
+	   75 65 2E 0D 0A
+	   00
+				
+ 00001B17 3D 3D 3D 3D 3D	    queue_hdr       BYTE "================== WAITING QUEUES ==================", 0Dh, 0Ah, 0
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 20 57
+	   41 49 54 49 4E
+	   47 20 51 55 45
+	   55 45 53 20 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 0D 0A 00
+ 00001B4E 3D 3D 3D 3D 3D	    queue_ftr       BYTE "====================================================", 0Dh, 0Ah, 0
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 0D 0A 00
+ 00001B85 5B 45 4D 45 52	    emerg_lbl       BYTE "[EMERGENCY] Queue (Count: ", 0
+	   47 45 4E 43 59
+	   5D 20 51 75 65
+	   75 65 20 28 43
+	   6F 75 6E 74 3A
+	   20 00
+ 00001BA0 5B 55 52 47 45	    urgent_lbl      BYTE "[URGENT]    Queue (Count: ", 0
+	   4E 54 5D 20 20
+	   20 20 51 75 65
+	   75 65 20 28 43
+	   6F 75 6E 74 3A
+	   20 00
+ 00001BBB 5B 4E 4F 52 4D	    normal_lbl      BYTE "[NORMAL]    Queue (Count: ", 0
+	   41 4C 5D 20 20
+	   20 20 51 75 65
+	   75 65 20 28 43
+	   6F 75 6E 74 3A
+	   20 00
+ 00001BD6 29 3A 0D 0A 00	    colon_nl        BYTE "):", 0Dh, 0Ah, 0
+ 00001BDB 20 20 28 45 6D	    empty_lbl       BYTE "  (Empty)", 0Dh, 0Ah, 0
+	   70 74 79 29 0D
+	   0A 00
+				
+ 00001BE7 20 7C 20 54 6F	    lbl_token       BYTE " | Token #", 0
+	   6B 65 6E 20 23
+	   00
+ 00001BF2 20 7C 20 00		    lbl_sep         BYTE " | ", 0
+ 00001BF6 20 7C 20 41 67	    lbl_age         BYTE " | Age: ", 0
+	   65 3A 20 00
+ 00001BFF 20 7C 20 47 65	    lbl_gender      BYTE " | Gender: ", 0
+	   6E 64 65 72 3A
+	   20 00
+ 00001C0B 20 7C 20 50 72	    lbl_prio        BYTE " | Priority: ", 0
+	   69 6F 72 69 74
+	   79 3A 20 00
+ 00001C19 20 7C 20 44 6F	    lbl_doc         BYTE " | Doctor: ", 0
+	   63 74 6F 72 3A
+	   20 00
+ 00001C25 20 7C 20 53 74	    lbl_status      BYTE " | Status: ", 0
+	   61 74 75 73 3A
+	   20 00
+ 00001C31 55 6E 61 73 73	    lbl_unassigned  BYTE "Unassigned", 0
+	   69 67 6E 65 64
+	   00
+				
+ 00001C3C 45 6D 65 72 67	    prio_str_e      BYTE "Emergency", 0
+	   65 6E 63 79 00
+ 00001C46 55 72 67 65 6E	    prio_str_u      BYTE "Urgent", 0
+	   74 00
+ 00001C4D 4E 6F 72 6D 61	    prio_str_n      BYTE "Normal", 0
+	   6C 00
+ 00001C54 57 61 69 74 69	    stat_str_w      BYTE "Waiting", 0
+	   6E 67 00
+ 00001C5C 53 65 72 76 65	    stat_str_s      BYTE "Served", 0
+	   64 00
+ 00001C63 43 61 6E 63 65	    stat_str_c      BYTE "Cancelled", 0
+	   6C 6C 65 64 00
+				
+ 00001C6D 4E 6F 20 6D 61	    not_found_m     BYTE "No matching patient record found.", 0Dh, 0Ah, 0
+	   74 63 68 69 6E
+	   67 20 70 61 74
+	   69 65 6E 74 20
+	   72 65 63 6F 72
+	   64 20 66 6F 75
+	   6E 64 2E 0D 0A
+	   00
+ 00001C91 41 63 74 69 6F	    not_waiting_m   BYTE "Action denied: Patient is not currently waiting.", 0Dh, 0Ah, 0
+	   6E 20 64 65 6E
+	   69 65 64 3A 20
+	   50 61 74 69 65
+	   6E 74 20 69 73
+	   20 6E 6F 74 20
+	   63 75 72 72 65
+	   6E 74 6C 79 20
+	   77 61 69 74 69
+	   6E 67 2E 0D 0A
+	   00
+ 00001CC4 52 65 67 69 73	    cancel_ok_m     BYTE "Registration cancelled for ", 0
+	   74 72 61 74 69
+	   6F 6E 20 63 61
+	   6E 63 65 6C 6C
+	   65 64 20 66 6F
+	   72 20 00
+				
+ 00001CE0 3D 3D 3D 3D 3D	    doc_hdr         BYTE "================ DOCTOR ASSIGNMENTS ================", 0Dh, 0Ah, 0
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 20 44 4F 43
+	   54 4F 52 20 41
+	   53 53 49 47 4E
+	   4D 45 4E 54 53
+	   20 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 0D 0A 00
+ 00001D17 20 2D 3E 20 41	    doc_avail_m     BYTE " -> Available", 0Dh, 0Ah, 0
+	   76 61 69 6C 61
+	   62 6C 65 0D 0A
+	   00
+ 00001D27 20 2D 3E 20 41	    doc_busy_m      BYTE " -> Assigned: ", 0
+	   73 73 69 67 6E
+	   65 64 3A 20 00
+ 00001D36 41 73 73 69 67	    doc_assigned_m  BYTE "Assigned ", 0
+	   6E 65 64 20 00
+ 00001D40 20 74 6F 20 00	    doc_to_pat_m    BYTE " to ", 0
+ 00001D45 50 61 74 69 65	    doc_already_m   BYTE "Patient already has an assigned doctor.", 0Dh, 0Ah, 0
+	   6E 74 20 61 6C
+	   72 65 61 64 79
+	   20 68 61 73 20
+	   61 6E 20 61 73
+	   73 69 67 6E 65
+	   64 20 64 6F 63
+	   74 6F 72 2E 0D
+	   0A 00
+ 00001D6F 4E 6F 20 64 6F	    doc_none_avail  BYTE "No doctors available right now!", 0Dh, 0Ah, 0
+	   63 74 6F 72 73
+	   20 61 76 61 69
+	   6C 61 62 6C 65
+	   20 72 69 67 68
+	   74 20 6E 6F 77
+	   21 0D 0A 00
+				
+ 00001D91 3D 3D 3D 3D 3D	    stat_hdr        BYTE "=========== HOSPITAL STATISTICS DASHBOARD ==========", 0Dh, 0Ah, 0
+	   3D 3D 3D 3D 3D
+	   3D 20 48 4F 53
+	   50 49 54 41 4C
+	   20 53 54 41 54
+	   49 53 54 49 43
+	   53 20 44 41 53
+	   48 42 4F 41 52
+	   44 20 3D 3D 3D
+	   3D 3D 3D 3D 3D
+	   3D 3D 0D 0A 00
+ 00001DC8 20 20 54 6F 74	    stat_reg_m      BYTE "  Total Patients Registered : ", 0
+	   61 6C 20 50 61
+	   74 69 65 6E 74
+	   73 20 52 65 67
+	   69 73 74 65 72
+	   65 64 20 3A 20
+	   00
+ 00001DE7 20 20 54 6F 74	    stat_srv_m      BYTE "  Total Patients Served     : ", 0
+	   61 6C 20 50 61
+	   74 69 65 6E 74
+	   73 20 53 65 72
+	   76 65 64 20 20
+	   20 20 20 3A 20
+	   00
+ 00001E06 20 20 54 6F 74	    stat_wait_m     BYTE "  Total Patients Waiting    : ", 0
+	   61 6C 20 50 61
+	   74 69 65 6E 74
+	   73 20 57 61 69
+	   74 69 6E 67 20
+	   20 20 20 3A 20
+	   00
+ 00001E25 20 20 20 20 2D	    stat_emg_m      BYTE "    - Emergency Waiting     : ", 0
+	   20 45 6D 65 72
+	   67 65 6E 63 79
+	   20 57 61 69 74
+	   69 6E 67 20 20
+	   20 20 20 3A 20
+	   00
+ 00001E44 20 20 20 20 2D	    stat_urg_m      BYTE "    - Urgent Waiting        : ", 0
+	   20 55 72 67 65
+	   6E 74 20 57 61
+	   69 74 69 6E 67
+	   20 20 20 20 20
+	   20 20 20 3A 20
+	   00
+ 00001E63 20 20 20 20 2D	    stat_nrm_m      BYTE "    - Normal Waiting        : ", 0
+	   20 4E 6F 72 6D
+	   61 6C 20 57 61
+	   69 74 69 6E 67
+	   20 20 20 20 20
+	   20 20 20 3A 20
+	   00
+ 00001E82 20 20 54 6F 74	    stat_can_m      BYTE "  Total Cancelled Patients  : ", 0
+	   61 6C 20 43 61
+	   6E 63 65 6C 6C
+	   65 64 20 50 61
+	   74 69 65 6E 74
+	   73 20 20 3A 20
+	   00
+ 00001EA1 20 20 41 76 61	    stat_dav_m      BYTE "  Available Doctors         : ", 0
+	   69 6C 61 62 6C
+	   65 20 44 6F 63
+	   74 6F 72 73 20
+	   20 20 20 20 20
+	   20 20 20 3A 20
+	   00
+ 00001EC0 20 20 42 75 73	    stat_dbs_m      BYTE "  Busy Doctors              : ", 0
+	   79 20 44 6F 63
+	   74 6F 72 73 20
+	   20 20 20 20 20
+	   20 20 20 20 20
+	   20 20 20 3A 20
+	   00
+				
+ 00001EDF 5B 44 61 74 61	    load_ok_m       BYTE "[Data] Loaded saved records from hospital_data.dat.", 0Dh, 0Ah, 0
+	   5D 20 4C 6F 61
+	   64 65 64 20 73
+	   61 76 65 64 20
+	   72 65 63 6F 72
+	   64 73 20 66 72
+	   6F 6D 20 68 6F
+	   73 70 69 74 61
+	   6C 5F 64 61 74
+	   61 2E 64 61 74
+	   2E 0D 0A 00
+ 00001F15 5B 44 61 74 61	    load_none_m     BYTE "[Data] No saved file found. Starting fresh.", 0Dh, 0Ah, 0
+	   5D 20 4E 6F 20
+	   73 61 76 65 64
+	   20 66 69 6C 65
+	   20 66 6F 75 6E
+	   64 2E 20 53 74
+	   61 72 74 69 6E
+	   67 20 66 72 65
+	   73 68 2E 0D 0A
+	   00
+ 00001F43 5B 44 61 74 61	    save_ok_m       BYTE "[Data] Records saved to hospital_data.dat.", 0Dh, 0Ah, 0
+	   5D 20 52 65 63
+	   6F 72 64 73 20
+	   73 61 76 65 64
+	   20 74 6F 20 68
+	   6F 73 70 69 74
+	   61 6C 5F 64 61
+	   74 61 2E 64 61
+	   74 2E 0D 0A 00
+ 00001F70 5B 44 61 74 61	    save_err_m      BYTE "[Data] Error saving records!", 0Dh, 0Ah, 0
+	   5D 20 45 72 72
+	   6F 72 20 73 61
+	   76 69 6E 67 20
+	   72 65 63 6F 72
+	   64 73 21 0D 0A
+	   00
+				
+ 00001F8F 0D 0A 53 68 75	    exit_msg        BYTE 0Dh, 0Ah, "Shutting down. Total patients served: ", 0
+	   74 74 69 6E 67
+	   20 64 6F 77 6E
+	   2E 20 54 6F 74
+	   61 6C 20 70 61
+	   74 69 65 6E 74
+	   73 20 73 65 72
+	   76 65 64 3A 20
+	   00
+ 00001FB8 0D 0A 54 68 61	    exit_bye        BYTE 0Dh, 0Ah, "Thank you for using Hospital Queue System!", 0Dh, 0Ah, 0
+	   6E 6B 20 79 6F
+	   75 20 66 6F 72
+	   20 75 73 69 6E
+	   67 20 48 6F 73
+	   70 69 74 61 6C
+	   20 51 75 65 75
+	   65 20 53 79 73
+	   74 65 6D 21 0D
+	   0A 00
+				
+				; =============================================================================
+				; CODE SEGMENT
+				; =============================================================================
+ 00000000			.CODE
+				
+				; -----------------------------------------------------------------------------
+				; main : Entry point, loads saved data, runs 10-option menu loop.
+				; -----------------------------------------------------------------------------
+ 00000000			main PROC
+ 00000000  BA 000015FE R	    MOV     EDX, OFFSET banner_msg
+ 00000005  E8 00000000 E	    CALL    WriteString
+ 0000000A  E8 00000A3E		    CALL    LoadRecords
+				
+ 0000000F			MENU_LOOP:
+ 0000000F  BA 000016C4 R	    MOV     EDX, OFFSET menu_msg
+ 00000014  E8 00000000 E	    CALL    WriteString
+ 00000019  E8 000000AA		    CALL    ReadUnsignedInt
+ 0000001E  72 32		    JC      BAD_CHOICE
+				
+ 00000020  83 F8 01		    CMP     EAX, 1
+ 00000023  74 39		    JE      OPT_1
+ 00000025  83 F8 02		    CMP     EAX, 2
+ 00000028  74 3B		    JE      OPT_2
+ 0000002A  83 F8 03		    CMP     EAX, 3
+ 0000002D  74 3D		    JE      OPT_3
+ 0000002F  83 F8 04		    CMP     EAX, 4
+ 00000032  74 3F		    JE      OPT_4
+ 00000034  83 F8 05		    CMP     EAX, 5
+ 00000037  74 41		    JE      OPT_5
+ 00000039  83 F8 06		    CMP     EAX, 6
+ 0000003C  74 43		    JE      OPT_6
+ 0000003E  83 F8 07		    CMP     EAX, 7
+ 00000041  74 45		    JE      OPT_7
+ 00000043  83 F8 08		    CMP     EAX, 8
+ 00000046  74 47		    JE      OPT_8
+ 00000048  83 F8 09		    CMP     EAX, 9
+ 0000004B  74 4C		    JE      OPT_9
+ 0000004D  83 F8 0A		    CMP     EAX, 10
+ 00000050  74 51		    JE      OPT_10
+				
+ 00000052			BAD_CHOICE:
+ 00000052  BA 0000192E R	    MOV     EDX, OFFSET inv_choice_m
+ 00000057  E8 00000000 E	    CALL    WriteString
+ 0000005C  EB B1		    JMP     MENU_LOOP
+				
+ 0000005E			OPT_1:
+ 0000005E  E8 000003EA		    CALL    AddPatient
+ 00000063  EB AA		    JMP     MENU_LOOP
+ 00000065			OPT_2:
+ 00000065  E8 00000570		    CALL    CallNext
+ 0000006A  EB A3		    JMP     MENU_LOOP
+ 0000006C			OPT_3:
+ 0000006C  E8 00000642		    CALL    ShowQueues
+ 00000071  EB 9C		    JMP     MENU_LOOP
+ 00000073			OPT_4:
+ 00000073  E8 000006A6		    CALL    SearchPatient
+ 00000078  EB 95		    JMP     MENU_LOOP
+ 0000007A			OPT_5:
+ 0000007A  E8 000006BC		    CALL    CancelPatient
+ 0000007F  EB 8E		    JMP     MENU_LOOP
+ 00000081			OPT_6:
+ 00000081  E8 00000722		    CALL    AssignDoctor
+ 00000086  EB 87		    JMP     MENU_LOOP
+ 00000088			OPT_7:
+ 00000088  E8 000007C2		    CALL    ViewDoctorPatients
+ 0000008D  EB 80		    JMP     MENU_LOOP
+ 0000008F			OPT_8:
+ 0000008F  E8 00000835		    CALL    ShowDashboard
+ 00000094  E9 FFFFFF76		    JMP     MENU_LOOP
+ 00000099			OPT_9:
+ 00000099  E8 00000948		    CALL    SaveRecords
+ 0000009E  E9 FFFFFF6C		    JMP     MENU_LOOP
+				
+ 000000A3			OPT_10:
+ 000000A3  BA 00001F8F R	    MOV     EDX, OFFSET exit_msg
+ 000000A8  E8 00000000 E	    CALL    WriteString
+ 000000AD  A1 0000000C R	    MOV     EAX, total_served
+ 000000B2  E8 00000000 E	    CALL    WriteDec
+ 000000B7  BA 00001FB8 R	    MOV     EDX, OFFSET exit_bye
+ 000000BC  E8 00000000 E	    CALL    WriteString
+				    exit
+ 000000C8			main ENDP
+				
+				
+				; =============================================================================
+				; INPUT & UTILITY HELPERS
+				; =============================================================================
+				
+				; ReadUnsignedInt : Reads line from console into EAX. CF=1 if invalid/empty.
+ 000000C8			ReadUnsignedInt PROC
+ 000000C8  51			    PUSH    ECX
+ 000000C9  52			    PUSH    EDX
+				
+ 000000CA  BA 00001598 R	    MOV     EDX, OFFSET input_buf
+ 000000CF  B9 00000040		    MOV     ECX, BUF_LEN
+ 000000D4  E8 00000000 E	    CALL    ReadString
+ 000000D9  83 F8 00		    CMP     EAX, 0
+ 000000DC  74 2C		    JE      RUI_FAIL
+				
+ 000000DE  8B C8		    MOV     ECX, EAX
+ 000000E0  BA 00001598 R	    MOV     EDX, OFFSET input_buf
+ 000000E5			RUI_CHK:
+ 000000E5  8A 02		    MOV     AL, [EDX]
+ 000000E7  3C 30		    CMP     AL, '0'
+ 000000E9  72 1F		    JB      RUI_FAIL
+ 000000EB  3C 39		    CMP     AL, '9'
+ 000000ED  77 1B		    JA      RUI_FAIL
+ 000000EF  42			    INC     EDX
+ 000000F0  E2 F3		    LOOP    RUI_CHK
+				
+				    INVOKE  Str_length, OFFSET input_buf
+ 000000FC  8B C8		    MOV     ECX, EAX
+ 000000FE  BA 00001598 R	    MOV     EDX, OFFSET input_buf
+ 00000103  E8 00000000 E	    CALL    ParseDecimal32
+ 00000108  EB 01		    JMP     RUI_DONE
+				
+ 0000010A			RUI_FAIL:
+ 0000010A  F9			    STC
+ 0000010B			RUI_DONE:
+ 0000010B  5A			    POP     EDX
+ 0000010C  59			    POP     ECX
+ 0000010D  C3			    RET
+ 0000010E			ReadUnsignedInt ENDP
+				
+				
+				; ReadNonEmptyString : Prompts with EDX, reads non-empty string into EDI (max ECX).
+ 0000010E			ReadNonEmptyString PROC
+ 0000010E  50			    PUSH    EAX
+ 0000010F  53			    PUSH    EBX
+ 00000110  51			    PUSH    ECX
+ 00000111  52			    PUSH    EDX
+ 00000112  56			    PUSH    ESI
+				
+ 00000113  8B DA		    MOV     EBX, EDX
+ 00000115  8B F1		    MOV     ESI, ECX
+ 00000117			RNES_LOOP:
+ 00000117  8B D3		    MOV     EDX, EBX
+ 00000119  E8 00000000 E	    CALL    WriteString
+ 0000011E  8B D7		    MOV     EDX, EDI
+ 00000120  8B CE		    MOV     ECX, ESI
+ 00000122  E8 00000000 E	    CALL    ReadString
+ 00000127  83 F8 00		    CMP     EAX, 0
+ 0000012A  75 0C		    JNE     RNES_OK
+ 0000012C  BA 0000197A R	    MOV     EDX, OFFSET empty_str_m
+ 00000131  E8 00000000 E	    CALL    WriteString
+ 00000136  EB DF		    JMP     RNES_LOOP
+ 00000138			RNES_OK:
+ 00000138  5E			    POP     ESI
+ 00000139  5A			    POP     EDX
+ 0000013A  59			    POP     ECX
+ 0000013B  5B			    POP     EBX
+ 0000013C  58			    POP     EAX
+ 0000013D  C3			    RET
+ 0000013E			ReadNonEmptyString ENDP
+				
+				
+				; ReadUpperChar : Reads line and returns uppercased first char in AL (0 if empty).
+ 0000013E			ReadUpperChar PROC
+ 0000013E  51			    PUSH    ECX
+ 0000013F  52			    PUSH    EDX
+ 00000140  BA 00001598 R	    MOV     EDX, OFFSET input_buf
+ 00000145  B9 00000040		    MOV     ECX, BUF_LEN
+ 0000014A  E8 00000000 E	    CALL    ReadString
+ 0000014F  83 F8 00		    CMP     EAX, 0
+ 00000152  74 11		    JE      RUC_EMPTY
+ 00000154  A0 00001598 R	    MOV     AL, input_buf[0]
+ 00000159  3C 61		    CMP     AL, 'a'
+ 0000015B  72 0A		    JB      RUC_DONE
+ 0000015D  3C 7A		    CMP     AL, 'z'
+ 0000015F  77 06		    JA      RUC_DONE
+ 00000161  2C 20		    SUB     AL, 20h
+ 00000163  EB 02		    JMP     RUC_DONE
+ 00000165			RUC_EMPTY:
+ 00000165  32 C0		    XOR     AL, AL
+ 00000167			RUC_DONE:
+ 00000167  5A			    POP     EDX
+ 00000168  59			    POP     ECX
+ 00000169  C3			    RET
+ 0000016A			ReadUpperChar ENDP
+				
+				
+				; PrintPatientID : Prints EAX formatted as P001, P002, etc.
+ 0000016A			PrintPatientID PROC
+ 0000016A  50			    PUSH    EAX
+ 0000016B  51			    PUSH    ECX
+ 0000016C  8B C8		    MOV     ECX, EAX
+ 0000016E  B0 50		    MOV     AL, 'P'
+ 00000170  E8 00000000 E	    CALL    WriteChar
+ 00000175  83 F9 64		    CMP     ECX, 100
+ 00000178  73 13		    JAE     PPID_NUM
+ 0000017A  B0 30		    MOV     AL, '0'
+ 0000017C  E8 00000000 E	    CALL    WriteChar
+ 00000181  83 F9 0A		    CMP     ECX, 10
+ 00000184  73 07		    JAE     PPID_NUM
+ 00000186  B0 30		    MOV     AL, '0'
+ 00000188  E8 00000000 E	    CALL    WriteChar
+ 0000018D			PPID_NUM:
+ 0000018D  8B C1		    MOV     EAX, ECX
+ 0000018F  E8 00000000 E	    CALL    WriteDec
+ 00000194  59			    POP     ECX
+ 00000195  58			    POP     EAX
+ 00000196  C3			    RET
+ 00000197			PrintPatientID ENDP
+				
+				
+				; ParsePatientID : Reads "P001" or "1" into EAX. CF=1 on invalid input.
+ 00000197			ParsePatientID PROC
+ 00000197  51			    PUSH    ECX
+ 00000198  52			    PUSH    EDX
+ 00000199  56			    PUSH    ESI
+				
+ 0000019A  BA 00001598 R	    MOV     EDX, OFFSET input_buf
+ 0000019F  B9 00000040		    MOV     ECX, BUF_LEN
+ 000001A4  E8 00000000 E	    CALL    ReadString
+ 000001A9  83 F8 00		    CMP     EAX, 0
+ 000001AC  74 34		    JE      PID_FAIL
+				
+ 000001AE  BE 00001598 R	    MOV     ESI, OFFSET input_buf
+ 000001B3  8A 06		    MOV     AL, [ESI]
+ 000001B5  3C 50		    CMP     AL, 'P'
+ 000001B7  74 04		    JE      PID_SKIP
+ 000001B9  3C 70		    CMP     AL, 'p'
+ 000001BB  75 01		    JNE     PID_CHK
+ 000001BD			PID_SKIP:
+ 000001BD  46			    INC     ESI
+ 000001BE			PID_CHK:
+ 000001BE  8B D6		    MOV     EDX, ESI
+ 000001C0  80 3A 00		    CMP     BYTE PTR [EDX], 0
+ 000001C3  74 1D		    JE      PID_FAIL
+ 000001C5  33 C9		    XOR     ECX, ECX
+ 000001C7			PID_LOOP:
+ 000001C7  8A 02		    MOV     AL, [EDX]
+ 000001C9  3C 00		    CMP     AL, 0
+ 000001CB  74 0C		    JE      PID_PARSE
+ 000001CD  3C 30		    CMP     AL, '0'
+ 000001CF  72 11		    JB      PID_FAIL
+ 000001D1  3C 39		    CMP     AL, '9'
+ 000001D3  77 0D		    JA      PID_FAIL
+ 000001D5  42			    INC     EDX
+ 000001D6  41			    INC     ECX
+ 000001D7  EB EE		    JMP     PID_LOOP
+ 000001D9			PID_PARSE:
+ 000001D9  8B D6		    MOV     EDX, ESI
+ 000001DB  E8 00000000 E	    CALL    ParseDecimal32
+ 000001E0  EB 01		    JMP     PID_DONE
+ 000001E2			PID_FAIL:
+ 000001E2  F9			    STC
+ 000001E3			PID_DONE:
+ 000001E3  5E			    POP     ESI
+ 000001E4  5A			    POP     EDX
+ 000001E5  59			    POP     ECX
+ 000001E6  C3			    RET
+ 000001E7			ParsePatientID ENDP
+				
+				
+				; GetPatientPtr : Input EAX = index (0..99) -> Output ESI = OFFSET patients[EAX]
+ 000001E7			GetPatientPtr PROC
+ 000001E7  50			    PUSH    EAX
+ 000001E8  52			    PUSH    EDX
+ 000001E9  BA 00000034		    MOV     EDX, SIZEOF PATIENT
+ 000001EE  F7 E2		    MUL     EDX
+ 000001F0  BE 000000BC R	    MOV     ESI, OFFSET patients
+ 000001F5  03 F0		    ADD     ESI, EAX
+ 000001F7  5A			    POP     EDX
+ 000001F8  58			    POP     EAX
+ 000001F9  C3			    RET
+ 000001FA			GetPatientPtr ENDP
+				
+				
+				; GetQueueInfo : Input AL = 'E'/'U'/'N' -> ESI=queue, EDI=head, EBX=count, CF=1 if bad
+ 000001FA			GetQueueInfo PROC
+ 000001FA  3C 45		    CMP     AL, 'E'
+ 000001FC  74 0A		    JE      GQI_E
+ 000001FE  3C 55		    CMP     AL, 'U'
+ 00000200  74 17		    JE      GQI_U
+ 00000202  3C 4E		    CMP     AL, 'N'
+ 00000204  74 24		    JE      GQI_N
+ 00000206  F9			    STC
+ 00000207  C3			    RET
+ 00000208			GQI_E:
+ 00000208  BE 00000020 R	    MOV     ESI, OFFSET emerg_queue
+ 0000020D  BF 00000018 R	    MOV     EDI, OFFSET emerg_head
+ 00000212  BB 0000001C R	    MOV     EBX, OFFSET emerg_count
+ 00000217  F8			    CLC
+ 00000218  C3			    RET
+ 00000219			GQI_U:
+ 00000219  BE 00000050 R	    MOV     ESI, OFFSET urgent_queue
+ 0000021E  BF 00000048 R	    MOV     EDI, OFFSET urgent_head
+ 00000223  BB 0000004C R	    MOV     EBX, OFFSET urgent_count
+ 00000228  F8			    CLC
+ 00000229  C3			    RET
+ 0000022A			GQI_N:
+ 0000022A  BE 00000080 R	    MOV     ESI, OFFSET normal_queue
+ 0000022F  BF 00000078 R	    MOV     EDI, OFFSET normal_head
+ 00000234  BB 0000007C R	    MOV     EBX, OFFSET normal_count
+ 00000239  F8			    CLC
+ 0000023A  C3			    RET
+ 0000023B			GetQueueInfo ENDP
+				
+				
+				; =============================================================================
+				; CIRCULAR QUEUE OPERATIONS
+				; =============================================================================
+				
+				; EnqueueIndex : Inserts patient index EAX into circular queue (ESI, EDI, EBX).
+				; Output: EAX = 1 on success, 0 if queue is full.
+ 0000023B			EnqueueIndex PROC
+ 0000023B  51			    PUSH    ECX
+ 0000023C  52			    PUSH    EDX
+ 0000023D  8B 0B		    MOV     ECX, [EBX]
+ 0000023F  83 F9 0A		    CMP     ECX, MAX_SIZE
+ 00000242  73 1B		    JAE     EQI_FULL
+				
+ 00000244  50			    PUSH    EAX
+ 00000245  8B 07		    MOV     EAX, [EDI]
+ 00000247  03 C1		    ADD     EAX, ECX
+ 00000249  33 D2		    XOR     EDX, EDX
+ 0000024B  B9 0000000A		    MOV     ECX, MAX_SIZE
+ 00000250  F7 F1		    DIV     ECX                         ; EDX = (head + count) mod 10
+ 00000252  58			    POP     EAX
+				
+ 00000253  89 04 96		    MOV     [ESI + EDX * TYPE DWORD], EAX
+ 00000256  FF 03		    INC     DWORD PTR [EBX]
+ 00000258  B8 00000001    MOV     EAX, 1
+ 0000025D  EB 02		    JMP     EQI_DONE
+ 0000025F			EQI_FULL:
+ 0000025F  33 C0		    XOR     EAX, EAX
+ 00000261			EQI_DONE:
+ 00000261  5A			    POP     EDX
+ 00000262  59			    POP     ECX
+ 00000263  C3			    RET
+ 00000264			EnqueueIndex ENDP
+				
+				
+				; DequeueIndex : Removes front patient index from queue (ESI, EDI, EBX) -> EAX.
+ 00000264			DequeueIndex PROC
+ 00000264  51			    PUSH    ECX
+ 00000265  8B 0F		    MOV     ECX, [EDI]
+ 00000267  8B 04 8E		    MOV     EAX, [ESI + ECX * TYPE DWORD]
+ 0000026A  41			    INC     ECX
+ 0000026B  83 F9 0A		    CMP     ECX, MAX_SIZE
+ 0000026E  72 02		    JB      DQI_OK
+ 00000270  33 C9		    XOR     ECX, ECX
+ 00000272			DQI_OK:
+ 00000272  89 0F		    MOV     [EDI], ECX
+ 00000274  FF 0B		    DEC     DWORD PTR [EBX]
+ 00000276  59			    POP     ECX
+ 00000277  C3			    RET
+ 00000278			DequeueIndex ENDP
+				
+				
+				; RemoveFromQueue : Removes patient index EAX from circular queue preserving FIFO.
+ 00000278			RemoveFromQueue PROC
+ 00000278  50			    PUSH    EAX
+ 00000279  51			    PUSH    ECX
+ 0000027A  52			    PUSH    EDX
+ 0000027B  55			    PUSH    EBP
+				
+ 0000027C  8B 0B		    MOV     ECX, [EBX]
+ 0000027E  83 F9 00		    CMP     ECX, 0
+ 00000281  74 16		    JE      RFQ_FAIL
+				
+ 00000283  8B 17		    MOV     EDX, [EDI]                  ; cur = head
+ 00000285  33 ED		    XOR     EBP, EBP                    ; pos = 0
+ 00000287			RFQ_FIND:
+ 00000287  39 04 96		    CMP     [ESI + EDX * TYPE DWORD], EAX
+ 0000028A  74 10		    JE      RFQ_FOUND
+ 0000028C  42			    INC     EDX
+ 0000028D  83 FA 0A		    CMP     EDX, MAX_SIZE
+ 00000290  72 02		    JB      RFQ_NEXT
+ 00000292  33 D2		    XOR     EDX, EDX
+ 00000294			RFQ_NEXT:
+ 00000294  45			    INC     EBP
+ 00000295  3B E9		    CMP     EBP, ECX
+ 00000297  72 EE		    JB      RFQ_FIND
+ 00000299			RFQ_FAIL:
+ 00000299  F9			    STC
+ 0000029A  EB 1D		    JMP     RFQ_DONE
+				
+ 0000029C			RFQ_FOUND:
+ 0000029C  49			    DEC     ECX                         ; last = count - 1
+ 0000029D			RFQ_SHIFT:
+ 0000029D  3B E9		    CMP     EBP, ECX
+ 0000029F  73 15		    JAE     RFQ_SHIFT_DONE
+ 000002A1  8B C2		    MOV     EAX, EDX
+ 000002A3  40			    INC     EAX
+ 000002A4  83 F8 0A		    CMP     EAX, MAX_SIZE
+ 000002A7  72 02		    JB      RFQ_SRC_OK
+ 000002A9  33 C0		    XOR     EAX, EAX
+ 000002AB			RFQ_SRC_OK:
+ 000002AB  FF 34 86		    PUSH    DWORD PTR [ESI + EAX * TYPE DWORD]
+ 000002AE  8F 04 96		    POP     DWORD PTR [ESI + EDX * TYPE DWORD]
+ 000002B1  8B D0		    MOV     EDX, EAX
+ 000002B3  45			    INC     EBP
+ 000002B4  EB E7		    JMP     RFQ_SHIFT
+				
+ 000002B6			RFQ_SHIFT_DONE:
+ 000002B6  FF 0B		    DEC     DWORD PTR [EBX]
+ 000002B8  F8			    CLC
+ 000002B9			RFQ_DONE:
+ 000002B9  5D			    POP     EBP
+ 000002BA  5A			    POP     EDX
+ 000002BB  59			    POP     ECX
+ 000002BC  58			    POP     EAX
+ 000002BD  C3			    RET
+ 000002BE			RemoveFromQueue ENDP
+				
+				
+				; ReleaseDoctor : Frees doctor assigned to patient ESI (if any).
+ 000002BE			ReleaseDoctor PROC
+ 000002BE  50			    PUSH    EAX
+ 000002BF  8B 46 0C		    MOV     EAX, (PATIENT PTR [ESI]).doctor_idx
+ 000002C2  83 F8 FF		    CMP     EAX, -1
+ 000002C5  74 12		    JE      RD_DONE
+ 000002C7  C6 80 000000A8 R	    MOV     doc_avail[EAX], 1
+	   01
+ 000002CE  C7 04 85		    MOV     doc_patient[EAX * TYPE SDWORD], -1
+	   000000AC R
+	   FFFFFFFF
+ 000002D9			RD_DONE:
+ 000002D9  58			    POP     EAX
+ 000002DA  C3			    RET
+ 000002DB			ReleaseDoctor ENDP
+				
+				
+				; =============================================================================
+				; DISPLAY & SEARCH HELPERS
+				; =============================================================================
+				
+				; PrintPatientDetails : Prints all fields of patients[EAX].
+ 000002DB			PrintPatientDetails PROC
+ 000002DB  50			    PUSH    EAX
+ 000002DC  52			    PUSH    EDX
+ 000002DD  56			    PUSH    ESI
+				
+ 000002DE  E8 FFFFFF04		    CALL    GetPatientPtr
+ 000002E3  8B 06		    MOV     EAX, (PATIENT PTR [ESI]).id
+ 000002E5  E8 FFFFFE80		    CALL    PrintPatientID
+				
+ 000002EA  BA 00001BE7 R	    MOV     EDX, OFFSET lbl_token
+ 000002EF  E8 00000000 E	    CALL    WriteString
+ 000002F4  8B 46 04		    MOV     EAX, (PATIENT PTR [ESI]).token
+ 000002F7  E8 00000000 E	    CALL    WriteDec
+				
+ 000002FC  BA 00001BF2 R	    MOV     EDX, OFFSET lbl_sep
+ 00000301  E8 00000000 E	    CALL    WriteString
+ 00000306  8D 56 14		    LEA     EDX, (PATIENT PTR [ESI]).p_name
+ 00000309  E8 00000000 E	    CALL    WriteString
+				
+ 0000030E  BA 00001BF6 R	    MOV     EDX, OFFSET lbl_age
+ 00000313  E8 00000000 E	    CALL    WriteString
+ 00000318  8B 46 08		    MOV     EAX, (PATIENT PTR [ESI]).age
+ 0000031B  E8 00000000 E	    CALL    WriteDec
+				
+ 00000320  BA 00001BFF R	    MOV     EDX, OFFSET lbl_gender
+ 00000325  E8 00000000 E	    CALL    WriteString
+ 0000032A  8A 46 12		    MOV     AL, (PATIENT PTR [ESI]).gender
+ 0000032D  E8 00000000 E	    CALL    WriteChar
+				
+ 00000332  BA 00001C0B R	    MOV     EDX, OFFSET lbl_prio
+ 00000337  E8 00000000 E	    CALL    WriteString
+ 0000033C  8A 46 10		    MOV     AL, (PATIENT PTR [ESI]).priority
+ 0000033F  BA 00001C4D R	    MOV     EDX, OFFSET prio_str_n
+ 00000344  3C 45		    CMP     AL, 'E'
+ 00000346  75 07		    JNE     PPD_CHK_U
+ 00000348  BA 00001C3C R	    MOV     EDX, OFFSET prio_str_e
+ 0000034D  EB 09		    JMP     PPD_PRIO_OUT
+ 0000034F			PPD_CHK_U:
+ 0000034F  3C 55		    CMP     AL, 'U'
+ 00000351  75 05		    JNE     PPD_PRIO_OUT
+ 00000353  BA 00001C46 R	    MOV     EDX, OFFSET prio_str_u
+ 00000358			PPD_PRIO_OUT:
+ 00000358  E8 00000000 E	    CALL    WriteString
+				
+ 0000035D  BA 00001C19 R	    MOV     EDX, OFFSET lbl_doc
+ 00000362  E8 00000000 E	    CALL    WriteString
+ 00000367  8B 46 0C		    MOV     EAX, (PATIENT PTR [ESI]).doctor_idx
+ 0000036A  83 F8 FF		    CMP     EAX, -1
+ 0000036D  74 09		    JE      PPD_NO_DOC
+ 0000036F  8B 14 85		    MOV     EDX, doc_names[EAX * TYPE DWORD]
+	   00001572 R
+ 00000376  EB 05		    JMP     PPD_DOC_OUT
+ 00000378			PPD_NO_DOC:
+ 00000378  BA 00001C31 R	    MOV     EDX, OFFSET lbl_unassigned
+ 0000037D			PPD_DOC_OUT:
+ 0000037D  E8 00000000 E	    CALL    WriteString
+				
+ 00000382  BA 00001C25 R	    MOV     EDX, OFFSET lbl_status
+ 00000387  E8 00000000 E	    CALL    WriteString
+ 0000038C  8A 46 11		    MOV     AL, (PATIENT PTR [ESI]).status
+ 0000038F  BA 00001C54 R	    MOV     EDX, OFFSET stat_str_w
+ 00000394  3C 01		    CMP     AL, STATUS_SERVED
+ 00000396  75 07		    JNE     PPD_CHK_C
+ 00000398  BA 00001C5C R	    MOV     EDX, OFFSET stat_str_s
+ 0000039D  EB 09		    JMP     PPD_STAT_OUT
+ 0000039F			PPD_CHK_C:
+ 0000039F  3C 02		    CMP     AL, STATUS_CANCEL
+ 000003A1  75 05		    JNE     PPD_STAT_OUT
+ 000003A3  BA 00001C63 R	    MOV     EDX, OFFSET stat_str_c
+ 000003A8			PPD_STAT_OUT:
+ 000003A8  E8 00000000 E	    CALL    WriteString
+ 000003AD  E8 00000000 E	    CALL    Crlf
+				
+ 000003B2  5E			    POP     ESI
+ 000003B3  5A			    POP     EDX
+ 000003B4  58			    POP     EAX
+ 000003B5  C3			    RET
+ 000003B6			PrintPatientDetails ENDP
+				
+				
+				; FindPatientByQuery : Linear search by ID or Token (latest match first).
+				; Output: EAX = patient index, CF=0 if found; CF=1 if not found.
+ 000003B6			FindPatientByQuery PROC
+ 000003B6  53			    PUSH    EBX
+ 000003B7  51			    PUSH    ECX
+ 000003B8  52			    PUSH    EDX
+ 000003B9  56			    PUSH    ESI
+				
+ 000003BA			FPQ_MODE:
+ 000003BA  BA 000018C9 R	    MOV     EDX, OFFSET search_mode_p
+ 000003BF  E8 00000000 E	    CALL    WriteString
+ 000003C4  E8 FFFFFCFF		    CALL    ReadUnsignedInt
+ 000003C9  72 0A		    JC      FPQ_BAD
+ 000003CB  83 F8 01		    CMP     EAX, 1
+ 000003CE  74 11		    JE      FPQ_BY_ID
+ 000003D0  83 F8 02		    CMP     EAX, 2
+ 000003D3  74 3D		    JE      FPQ_BY_TOK
+ 000003D5			FPQ_BAD:
+ 000003D5  BA 00001956 R	    MOV     EDX, OFFSET inv_num_m
+ 000003DA  E8 00000000 E	    CALL    WriteString
+ 000003DF  EB D9		    JMP     FPQ_MODE
+				
+ 000003E1			FPQ_BY_ID:
+ 000003E1  BA 000018F7 R	    MOV     EDX, OFFSET search_prompt
+ 000003E6  E8 00000000 E	    CALL    WriteString
+ 000003EB  E8 FFFFFDA7		    CALL    ParsePatientID
+ 000003F0  72 50		    JC      FPQ_MISS
+ 000003F2  8B D8		    MOV     EBX, EAX
+ 000003F4  8B 0D 00000014 R	    MOV     ECX, patient_count
+ 000003FA  83 F9 00		    CMP     ECX, 0
+ 000003FD  74 43		    JE      FPQ_MISS
+ 000003FF			FPQ_ID_L:
+ 000003FF  49			    DEC     ECX
+ 00000400  8B C1		    MOV     EAX, ECX
+ 00000402  E8 FFFFFDE0		    CALL    GetPatientPtr
+ 00000407  39 1E		    CMP     (PATIENT PTR [ESI]).id, EBX
+ 00000409  74 3A		    JE      FPQ_HIT
+ 0000040B  83 F9 00		    CMP     ECX, 0
+ 0000040E  77 EF		    JA      FPQ_ID_L
+ 00000410  EB 30		    JMP     FPQ_MISS
+				
+ 00000412			FPQ_BY_TOK:
+ 00000412  BA 000018F7 R	    MOV     EDX, OFFSET search_prompt
+ 00000417  E8 00000000 E	    CALL    WriteString
+ 0000041C  E8 FFFFFCA7		    CALL    ReadUnsignedInt
+ 00000421  72 1F		    JC      FPQ_MISS
+ 00000423  8B D8		    MOV     EBX, EAX
+ 00000425  8B 0D 00000014 R	    MOV     ECX, patient_count
+ 0000042B  83 F9 00		    CMP     ECX, 0
+ 0000042E  74 12		    JE      FPQ_MISS
+ 00000430			FPQ_TOK_L:
+ 00000430  49			    DEC     ECX
+ 00000431  8B C1		    MOV     EAX, ECX
+ 00000433  E8 FFFFFDAF		    CALL    GetPatientPtr
+ 00000438  39 5E 04		    CMP     (PATIENT PTR [ESI]).token, EBX
+ 0000043B  74 08		    JE      FPQ_HIT
+ 0000043D  83 F9 00		    CMP     ECX, 0
+ 00000440  77 EE		    JA      FPQ_TOK_L
+				
+ 00000442			FPQ_MISS:
+ 00000442  F9			    STC
+ 00000443  EB 03		    JMP     FPQ_DONE
+ 00000445			FPQ_HIT:
+ 00000445  8B C1		    MOV     EAX, ECX
+ 00000447  F8			    CLC
+ 00000448			FPQ_DONE:
+ 00000448  5E			    POP     ESI
+ 00000449  5A			    POP     EDX
+ 0000044A  59			    POP     ECX
+ 0000044B  5B			    POP     EBX
+ 0000044C  C3			    RET
+ 0000044D			FindPatientByQuery ENDP
+				
+				
+				; =============================================================================
+				; MENU FEATURES (1 - 9)
+				; =============================================================================
+				
+				; 1. Register New Patient
+ 0000044D			AddPatient PROC
+ 0000044D  50			    PUSH    EAX
+ 0000044E  53			    PUSH    EBX
+ 0000044F  51			    PUSH    ECX
+ 00000450  52			    PUSH    EDX
+ 00000451  56			    PUSH    ESI
+ 00000452  57			    PUSH    EDI
+				
+ 00000453  83 3D 00000014 R	    CMP     patient_count, MAX_PATIENTS
+	   64
+ 0000045A  72 0F		    JB      AP_NAME
+ 0000045C  BA 00001A0E R	    MOV     EDX, OFFSET db_full_m
+ 00000461  E8 00000000 E	    CALL    WriteString
+ 00000466  E9 00000168		    JMP     AP_DONE
+				
+ 0000046B			AP_NAME:
+ 0000046B  BA 00001850 R	    MOV     EDX, OFFSET name_prompt
+ 00000470  BF 000015D8 R	    MOV     EDI, OFFSET tmp_name
+ 00000475  B9 00000020		    MOV     ECX, NAME_LEN
+ 0000047A  E8 FFFFFC8F		    CALL    ReadNonEmptyString
+				
+ 0000047F			AP_AGE:
+ 0000047F  BA 00001865 R	    MOV     EDX, OFFSET age_prompt
+ 00000484  E8 00000000 E	    CALL    WriteString
+ 00000489  E8 FFFFFC3A		    CALL    ReadUnsignedInt
+ 0000048E  72 07		    JC      AP_BAD_AGE
+ 00000490  3D 00000096		    CMP     EAX, 150
+ 00000495  76 0C		    JBE     AP_AGE_OK
+ 00000497			AP_BAD_AGE:
+ 00000497  BA 000019A5 R	    MOV     EDX, OFFSET inv_age_m
+ 0000049C  E8 00000000 E	    CALL    WriteString
+ 000004A1  EB DC		    JMP     AP_AGE
+ 000004A3			AP_AGE_OK:
+ 000004A3  A3 000015F8 R	    MOV     tmp_age, EAX
+				
+ 000004A8			AP_GENDER:
+ 000004A8  BA 00001879 R	    MOV     EDX, OFFSET gender_prompt
+ 000004AD  E8 00000000 E	    CALL    WriteString
+ 000004B2  E8 FFFFFC87		    CALL    ReadUpperChar
+ 000004B7  3C 4D		    CMP     AL, 'M'
+ 000004B9  74 14		    JE      AP_GOK
+ 000004BB  3C 46		    CMP     AL, 'F'
+ 000004BD  74 10		    JE      AP_GOK
+ 000004BF  3C 4F		    CMP     AL, 'O'
+ 000004C1  74 0C		    JE      AP_GOK
+ 000004C3  BA 000019C4 R	    MOV     EDX, OFFSET inv_gender_m
+ 000004C8  E8 00000000 E	    CALL    WriteString
+ 000004CD  EB D9		    JMP     AP_GENDER
+ 000004CF			AP_GOK:
+ 000004CF  A2 000015FC R	    MOV     tmp_gender, AL
+				
+ 000004D4			AP_PRIO:
+ 000004D4  BA 00001890 R	    MOV     EDX, OFFSET prio_prompt
+ 000004D9  E8 00000000 E	    CALL    WriteString
+ 000004DE  E8 FFFFFC5B		    CALL    ReadUpperChar
+ 000004E3  E8 FFFFFD12		    CALL    GetQueueInfo
+ 000004E8  73 0C		    JNC     AP_PRIO_OK
+ 000004EA  BA 000019E8 R	    MOV     EDX, OFFSET inv_prio_m
+ 000004EF  E8 00000000 E	    CALL    WriteString
+ 000004F4  EB DE		    JMP     AP_PRIO
+				
+ 000004F6			AP_PRIO_OK:
+ 000004F6  A2 000015FD R	    MOV     tmp_prio, AL
+ 000004FB  8B 0B		    MOV     ECX, [EBX]
+ 000004FD  83 F9 0A		    CMP     ECX, MAX_SIZE
+ 00000500  72 0F		    JB      AP_STORE
+ 00000502  BA 00001A31 R	    MOV     EDX, OFFSET queue_full_m
+ 00000507  E8 00000000 E	    CALL    WriteString
+ 0000050C  E9 000000C2		    JMP     AP_DONE
+				
+ 00000511			AP_STORE:
+ 00000511  56			    PUSH    ESI
+ 00000512  57			    PUSH    EDI
+ 00000513  53			    PUSH    EBX
+				
+ 00000514  A1 00000014 R	    MOV     EAX, patient_count
+ 00000519  E8 FFFFFCC9		    CALL    GetPatientPtr
+ 0000051E  A1 00000004 R	    MOV     EAX, next_patient_id
+ 00000523  89 06		    MOV     (PATIENT PTR [ESI]).id, EAX
+ 00000525  A1 00000008 R	    MOV     EAX, next_token
+ 0000052A  89 46 04		    MOV     (PATIENT PTR [ESI]).token, EAX
+ 0000052D  A1 000015F8 R	    MOV     EAX, tmp_age
+ 00000532  89 46 08		    MOV     (PATIENT PTR [ESI]).age, EAX
+ 00000535  C7 46 0C		    MOV     (PATIENT PTR [ESI]).doctor_idx, -1
+	   FFFFFFFF
+ 0000053C  A0 000015FD R	    MOV     AL, tmp_prio
+ 00000541  88 46 10		    MOV     (PATIENT PTR [ESI]).priority, AL
+ 00000544  C6 46 11 00		    MOV     (PATIENT PTR [ESI]).status, STATUS_WAITING
+ 00000548  A0 000015FC R	    MOV     AL, tmp_gender
+ 0000054D  88 46 12		    MOV     (PATIENT PTR [ESI]).gender, AL
+ 00000550  8D 7E 14		    LEA     EDI, (PATIENT PTR [ESI]).p_name
+				    INVOKE  Str_copy, OFFSET tmp_name, EDI
+				
+ 0000055E  5B			    POP     EBX
+ 0000055F  5F			    POP     EDI
+ 00000560  5E			    POP     ESI
+				
+ 00000561  A1 00000014 R	    MOV     EAX, patient_count
+ 00000566  E8 FFFFFCD0		    CALL    EnqueueIndex
+				
+ 0000056B  BA 00001A5D R	    MOV     EDX, OFFSET reg_ok_1
+ 00000570  E8 00000000 E	    CALL    WriteString
+ 00000575  A1 00000004 R	    MOV     EAX, next_patient_id
+ 0000057A  E8 FFFFFBEB		    CALL    PrintPatientID
+ 0000057F  BA 00001A6E R	    MOV     EDX, OFFSET reg_ok_2
+ 00000584  E8 00000000 E	    CALL    WriteString
+ 00000589  A1 00000008 R	    MOV     EAX, next_token
+ 0000058E  E8 00000000 E	    CALL    WriteDec
+ 00000593  BA 00001A79 R	    MOV     EDX, OFFSET reg_ok_3
+ 00000598  E8 00000000 E	    CALL    WriteString
+ 0000059D  8B 03		    MOV     EAX, [EBX]
+ 0000059F  E8 00000000 E	    CALL    WriteDec
+ 000005A4  BA 00001A95 R	    MOV     EDX, OFFSET close_paren
+ 000005A9  E8 00000000 E	    CALL    WriteString
+				
+ 000005AE  FF 05 00000014 R	    INC     patient_count
+ 000005B4  FF 05 00000004 R	    INC     next_patient_id
+ 000005BA  FF 05 00000008 R	    INC     next_token
+ 000005C0  83 3D 00000008 R	    CMP     next_token, MAX_TOKEN
+	   63
+ 000005C7  76 0A		    JBE     AP_DONE
+ 000005C9  C7 05 00000008 R	    MOV     next_token, 1
+	   00000001
+				
+ 000005D3			AP_DONE:
+ 000005D3  5F			    POP     EDI
+ 000005D4  5E			    POP     ESI
+ 000005D5  5A			    POP     EDX
+ 000005D6  59			    POP     ECX
+ 000005D7  5B			    POP     EBX
+ 000005D8  58			    POP     EAX
+ 000005D9  C3			    RET
+ 000005DA			AddPatient ENDP
+				
+				
+				; 2. Call Next Patient (Emergency -> Urgent -> Normal; releases doctor)
+ 000005DA			CallNext PROC
+ 000005DA  50			    PUSH    EAX
+ 000005DB  53			    PUSH    EBX
+ 000005DC  52			    PUSH    EDX
+ 000005DD  56			    PUSH    ESI
+ 000005DE  57			    PUSH    EDI
+				
+ 000005DF  83 3D 0000001C R	    CMP     emerg_count, 0
+	   00
+ 000005E6  74 16		    JE      CN_URGENT
+ 000005E8  BE 00000020 R	    MOV     ESI, OFFSET emerg_queue
+ 000005ED  BF 00000018 R	    MOV     EDI, OFFSET emerg_head
+ 000005F2  BB 0000001C R	    MOV     EBX, OFFSET emerg_count
+ 000005F7  BA 00001A99 R	    MOV     EDX, OFFSET call_emerg_m
+ 000005FC  EB 3C		    JMP     CN_SERVE
+				
+ 000005FE			CN_URGENT:
+ 000005FE  83 3D 0000004C R	    CMP     urgent_count, 0
+	   00
+ 00000605  74 16		    JE      CN_NORMAL
+ 00000607  BE 00000050 R	    MOV     ESI, OFFSET urgent_queue
+ 0000060C  BF 00000048 R	    MOV     EDI, OFFSET urgent_head
+ 00000611  BB 0000004C R	    MOV     EBX, OFFSET urgent_count
+ 00000616  BA 00001AB7 R	    MOV     EDX, OFFSET call_urgent_m
+ 0000061B  EB 1D		    JMP     CN_SERVE
+				
+ 0000061D			CN_NORMAL:
+ 0000061D  83 3D 0000007C R	    CMP     normal_count, 0
+	   00
+ 00000624  74 39		    JE      CN_EMPTY
+ 00000626  BE 00000080 R	    MOV     ESI, OFFSET normal_queue
+ 0000062B  BF 00000078 R	    MOV     EDI, OFFSET normal_head
+ 00000630  BB 0000007C R	    MOV     EBX, OFFSET normal_count
+ 00000635  BA 00001AD5 R	    MOV     EDX, OFFSET call_normal_m
+				
+ 0000063A			CN_SERVE:
+ 0000063A  E8 00000000 E	    CALL    WriteString
+ 0000063F  E8 FFFFFC20		    CALL    DequeueIndex                ; EAX = patient index
+ 00000644  E8 FFFFFB9E		    CALL    GetPatientPtr
+ 00000649  C6 46 11 01		    MOV     (PATIENT PTR [ESI]).status, STATUS_SERVED
+ 0000064D  E8 FFFFFC6C		    CALL    ReleaseDoctor
+ 00000652  FF 05 0000000C R	    INC     total_served
+ 00000658  E8 FFFFFC7E		    CALL    PrintPatientDetails
+ 0000065D  EB 0A		    JMP     CN_DONE
+				
+ 0000065F			CN_EMPTY:
+ 0000065F  BA 00001AF3 R	    MOV     EDX, OFFSET no_wait_msg
+ 00000664  E8 00000000 E	    CALL    WriteString
+ 00000669			CN_DONE:
+ 00000669  5F			    POP     EDI
+ 0000066A  5E			    POP     ESI
+ 0000066B  5A			    POP     EDX
+ 0000066C  5B			    POP     EBX
+ 0000066D  58			    POP     EAX
+ 0000066E  C3			    RET
+ 0000066F			CallNext ENDP
+				
+				
+				; DisplaySingleQueue : Prints one circular queue (EDX=label, ESI=queue, EAX=head, ECX=count).
+ 0000066F			DisplaySingleQueue PROC
+ 0000066F  50			    PUSH    EAX
+ 00000670  53			    PUSH    EBX
+ 00000671  51			    PUSH    ECX
+ 00000672  52			    PUSH    EDX
+				
+ 00000673  8B D8		    MOV     EBX, EAX
+ 00000675  E8 00000000 E	    CALL    WriteString
+ 0000067A  8B C1		    MOV     EAX, ECX
+ 0000067C  E8 00000000 E	    CALL    WriteDec
+ 00000681  BA 00001BD6 R	    MOV     EDX, OFFSET colon_nl
+ 00000686  E8 00000000 E	    CALL    WriteString
+				
+ 0000068B  83 F9 00		    CMP     ECX, 0
+ 0000068E  75 0C		    JNE     DSQ_LOOP
+ 00000690  BA 00001BDB R	    MOV     EDX, OFFSET empty_lbl
+ 00000695  E8 00000000 E	    CALL    WriteString
+ 0000069A  EB 12		    JMP     DSQ_DONE
+				
+ 0000069C			DSQ_LOOP:
+ 0000069C  8B 04 9E		    MOV     EAX, [ESI + EBX * TYPE DWORD]
+ 0000069F  E8 FFFFFC37		    CALL    PrintPatientDetails
+ 000006A4  43			    INC     EBX
+ 000006A5  83 FB 0A		    CMP     EBX, MAX_SIZE
+ 000006A8  72 02		    JB      DSQ_NEXT
+ 000006AA  33 DB		    XOR     EBX, EBX
+ 000006AC			DSQ_NEXT:
+ 000006AC  E2 EE		    LOOP    DSQ_LOOP
+ 000006AE			DSQ_DONE:
+ 000006AE  5A			    POP     EDX
+ 000006AF  59			    POP     ECX
+ 000006B0  5B			    POP     EBX
+ 000006B1  58			    POP     EAX
+ 000006B2  C3			    RET
+ 000006B3			DisplaySingleQueue ENDP
+				
+				
+				; 3. View Waiting Queues
+ 000006B3			ShowQueues PROC
+ 000006B3  50			    PUSH    EAX
+ 000006B4  51			    PUSH    ECX
+ 000006B5  52			    PUSH    EDX
+ 000006B6  56			    PUSH    ESI
+				
+ 000006B7  BA 00001B17 R	    MOV     EDX, OFFSET queue_hdr
+ 000006BC  E8 00000000 E	    CALL    WriteString
+				
+ 000006C1  BA 00001B85 R	    MOV     EDX, OFFSET emerg_lbl
+ 000006C6  BE 00000020 R	    MOV     ESI, OFFSET emerg_queue
+ 000006CB  A1 00000018 R	    MOV     EAX, emerg_head
+ 000006D0  8B 0D 0000001C R	    MOV     ECX, emerg_count
+ 000006D6  E8 FFFFFF94		    CALL    DisplaySingleQueue
+				
+ 000006DB  BA 00001BA0 R	    MOV     EDX, OFFSET urgent_lbl
+ 000006E0  BE 00000050 R	    MOV     ESI, OFFSET urgent_queue
+ 000006E5  A1 00000048 R	    MOV     EAX, urgent_head
+ 000006EA  8B 0D 0000004C R	    MOV     ECX, urgent_count
+ 000006F0  E8 FFFFFF7A		    CALL    DisplaySingleQueue
+				
+ 000006F5  BA 00001BBB R	    MOV     EDX, OFFSET normal_lbl
+ 000006FA  BE 00000080 R	    MOV     ESI, OFFSET normal_queue
+ 000006FF  A1 00000078 R	    MOV     EAX, normal_head
+ 00000704  8B 0D 0000007C R	    MOV     ECX, normal_count
+ 0000070A  E8 FFFFFF60		    CALL    DisplaySingleQueue
+				
+ 0000070F  BA 00001B4E R	    MOV     EDX, OFFSET queue_ftr
+ 00000714  E8 00000000 E	    CALL    WriteString
+				
+ 00000719  5E			    POP     ESI
+ 0000071A  5A			    POP     EDX
+ 0000071B  59			    POP     ECX
+ 0000071C  58			    POP     EAX
+ 0000071D  C3			    RET
+ 0000071E			ShowQueues ENDP
+				
+				
+				; 4. Search Patient
+ 0000071E			SearchPatient PROC
+ 0000071E  50			    PUSH    EAX
+ 0000071F  52			    PUSH    EDX
+ 00000720  E8 FFFFFC91		    CALL    FindPatientByQuery
+ 00000725  72 07		    JC      SP_MISS
+ 00000727  E8 FFFFFBAF		    CALL    PrintPatientDetails
+ 0000072C  EB 0A		    JMP     SP_DONE
+ 0000072E			SP_MISS:
+ 0000072E  BA 00001C6D R	    MOV     EDX, OFFSET not_found_m
+ 00000733  E8 00000000 E	    CALL    WriteString
+ 00000738			SP_DONE:
+ 00000738  5A			    POP     EDX
+ 00000739  58			    POP     EAX
+ 0000073A  C3			    RET
+ 0000073B			SearchPatient ENDP
+				
+				
+				; 5. Cancel Patient Registration
+ 0000073B			CancelPatient PROC
+ 0000073B  50			    PUSH    EAX
+ 0000073C  53			    PUSH    EBX
+ 0000073D  52			    PUSH    EDX
+ 0000073E  56			    PUSH    ESI
+ 0000073F  57			    PUSH    EDI
+				
+ 00000740  E8 FFFFFC71		    CALL    FindPatientByQuery
+ 00000745  72 51		    JC      CP_MISS
+				
+ 00000747  8B D8		    MOV     EBX, EAX                    ; patient index
+ 00000749  E8 FFFFFA99		    CALL    GetPatientPtr
+ 0000074E  80 7E 11 00		    CMP     (PATIENT PTR [ESI]).status, STATUS_WAITING
+ 00000752  75 38		    JNE     CP_NOT_WAIT
+				
+ 00000754  8A 46 10		    MOV     AL, (PATIENT PTR [ESI]).priority
+ 00000757  56			    PUSH    ESI
+ 00000758  53			    PUSH    EBX
+ 00000759  E8 FFFFFA9C		    CALL    GetQueueInfo
+ 0000075E  58			    POP     EAX
+ 0000075F  E8 FFFFFB14		    CALL    RemoveFromQueue
+ 00000764  5E			    POP     ESI
+				
+ 00000765  E8 FFFFFB54		    CALL    ReleaseDoctor
+ 0000076A  C6 46 11 02		    MOV     (PATIENT PTR [ESI]).status, STATUS_CANCEL
+ 0000076E  FF 05 00000010 R	    INC     total_cancelled
+				
+ 00000774  BA 00001CC4 R	    MOV     EDX, OFFSET cancel_ok_m
+ 00000779  E8 00000000 E	    CALL    WriteString
+ 0000077E  8B 06		    MOV     EAX, (PATIENT PTR [ESI]).id
+ 00000780  E8 FFFFF9E5		    CALL    PrintPatientID
+ 00000785  E8 00000000 E	    CALL    Crlf
+ 0000078A  EB 16		    JMP     CP_DONE
+				
+ 0000078C			CP_NOT_WAIT:
+ 0000078C  BA 00001C91 R	    MOV     EDX, OFFSET not_waiting_m
+ 00000791  E8 00000000 E	    CALL    WriteString
+ 00000796  EB 0A		    JMP     CP_DONE
+ 00000798			CP_MISS:
+ 00000798  BA 00001C6D R	    MOV     EDX, OFFSET not_found_m
+ 0000079D  E8 00000000 E	    CALL    WriteString
+ 000007A2			CP_DONE:
+ 000007A2  5F			    POP     EDI
+ 000007A3  5E			    POP     ESI
+ 000007A4  5A			    POP     EDX
+ 000007A5  5B			    POP     EBX
+ 000007A6  58			    POP     EAX
+ 000007A7  C3			    RET
+ 000007A8			CancelPatient ENDP
+				
+				
+				; 6. Assign Doctor (Automatic first-available doctor assignment)
+ 000007A8			AssignDoctor PROC
+ 000007A8  50			    PUSH    EAX
+ 000007A9  53			    PUSH    EBX
+ 000007AA  51			    PUSH    ECX
+ 000007AB  52			    PUSH    EDX
+ 000007AC  56			    PUSH    ESI
+				
+ 000007AD  E8 FFFFFC04		    CALL    FindPatientByQuery
+ 000007B2  0F 82 00000087	    JC      AD_MISS
+				
+ 000007B8  8B D8		    MOV     EBX, EAX                    ; patient index
+ 000007BA  E8 FFFFFA28		    CALL    GetPatientPtr
+ 000007BF  80 7E 11 00		    CMP     (PATIENT PTR [ESI]).status, STATUS_WAITING
+ 000007C3  75 6E		    JNE     AD_NOT_WAIT
+ 000007C5  83 7E 0C FF		    CMP     (PATIENT PTR [ESI]).doctor_idx, -1
+ 000007C9  75 5C		    JNE     AD_ALREADY
+				
+				    ; Find first available doctor in doc_avail[0..3]
+ 000007CB  33 C9		    XOR     ECX, ECX
+ 000007CD			AD_FIND_DOC:
+ 000007CD  80 B9 000000A8 R	    CMP     doc_avail[ECX], 1
+	   01
+ 000007D4  74 12		    JE      AD_FOUND_DOC
+ 000007D6  41			    INC     ECX
+ 000007D7  83 F9 04		    CMP     ECX, NUM_DOCTORS
+ 000007DA  72 F1		    JB      AD_FIND_DOC
+				
+ 000007DC  BA 00001D6F R	    MOV     EDX, OFFSET doc_none_avail
+ 000007E1  E8 00000000 E	    CALL    WriteString
+ 000007E6  EB 61		    JMP     AD_DONE
+				
+ 000007E8			AD_FOUND_DOC:
+ 000007E8  C6 81 000000A8 R	    MOV     doc_avail[ECX], 0
+	   00
+ 000007EF  89 1C 8D		    MOV     doc_patient[ECX * TYPE SDWORD], EBX
+	   000000AC R
+ 000007F6  89 4E 0C		    MOV     (PATIENT PTR [ESI]).doctor_idx, ECX
+				
+ 000007F9  BA 00001D36 R	    MOV     EDX, OFFSET doc_assigned_m
+ 000007FE  E8 00000000 E	    CALL    WriteString
+ 00000803  8B 14 8D		    MOV     EDX, doc_names[ECX * TYPE DWORD]
+	   00001572 R
+ 0000080A  E8 00000000 E	    CALL    WriteString
+ 0000080F  BA 00001D40 R	    MOV     EDX, OFFSET doc_to_pat_m
+ 00000814  E8 00000000 E	    CALL    WriteString
+ 00000819  8B 06		    MOV     EAX, (PATIENT PTR [ESI]).id
+ 0000081B  E8 FFFFF94A		    CALL    PrintPatientID
+ 00000820  E8 00000000 E	    CALL    Crlf
+ 00000825  EB 22		    JMP     AD_DONE
+				
+ 00000827			AD_ALREADY:
+ 00000827  BA 00001D45 R	    MOV     EDX, OFFSET doc_already_m
+ 0000082C  E8 00000000 E	    CALL    WriteString
+ 00000831  EB 16		    JMP     AD_DONE
+ 00000833			AD_NOT_WAIT:
+ 00000833  BA 00001C91 R	    MOV     EDX, OFFSET not_waiting_m
+ 00000838  E8 00000000 E	    CALL    WriteString
+ 0000083D  EB 0A		    JMP     AD_DONE
+ 0000083F			AD_MISS:
+ 0000083F  BA 00001C6D R	    MOV     EDX, OFFSET not_found_m
+ 00000844  E8 00000000 E	    CALL    WriteString
+ 00000849			AD_DONE:
+ 00000849  5E			    POP     ESI
+ 0000084A  5A			    POP     EDX
+ 0000084B  59			    POP     ECX
+ 0000084C  5B			    POP     EBX
+ 0000084D  58			    POP     EAX
+ 0000084E  C3			    RET
+ 0000084F			AssignDoctor ENDP
+				
+				
+				; 7. View Doctor's Patients
+ 0000084F			ViewDoctorPatients PROC
+ 0000084F  50			    PUSH    EAX
+ 00000850  51			    PUSH    ECX
+ 00000851  52			    PUSH    EDX
+ 00000852  56			    PUSH    ESI
+				
+ 00000853  BA 00001CE0 R	    MOV     EDX, OFFSET doc_hdr
+ 00000858  E8 00000000 E	    CALL    WriteString
+				
+ 0000085D  33 C9		    XOR     ECX, ECX
+ 0000085F			VDP_LOOP:
+ 0000085F  8B 14 8D		    MOV     EDX, doc_names[ECX * TYPE DWORD]
+	   00001572 R
+ 00000866  E8 00000000 E	    CALL    WriteString
+				
+ 0000086B  80 B9 000000A8 R	    CMP     doc_avail[ECX], 1
+	   01
+ 00000872  74 36		    JE      VDP_AVAIL
+				
+ 00000874  BA 00001D27 R	    MOV     EDX, OFFSET doc_busy_m
+ 00000879  E8 00000000 E	    CALL    WriteString
+ 0000087E  8B 04 8D		    MOV     EAX, doc_patient[ECX * TYPE SDWORD]
+	   000000AC R
+ 00000885  E8 FFFFF95D		    CALL    GetPatientPtr
+ 0000088A  8B 06		    MOV     EAX, (PATIENT PTR [ESI]).id
+ 0000088C  E8 FFFFF8D9		    CALL    PrintPatientID
+ 00000891  BA 00001BF2 R	    MOV     EDX, OFFSET lbl_sep
+ 00000896  E8 00000000 E	    CALL    WriteString
+ 0000089B  8D 56 14		    LEA     EDX, (PATIENT PTR [ESI]).p_name
+ 0000089E  E8 00000000 E	    CALL    WriteString
+ 000008A3  E8 00000000 E	    CALL    Crlf
+ 000008A8  EB 0A		    JMP     VDP_NEXT
+				
+ 000008AA			VDP_AVAIL:
+ 000008AA  BA 00001D17 R	    MOV     EDX, OFFSET doc_avail_m
+ 000008AF  E8 00000000 E	    CALL    WriteString
+				
+ 000008B4			VDP_NEXT:
+ 000008B4  41			    INC     ECX
+ 000008B5  83 F9 04		    CMP     ECX, NUM_DOCTORS
+ 000008B8  72 A5		    JB      VDP_LOOP
+				
+ 000008BA  BA 00001B4E R	    MOV     EDX, OFFSET queue_ftr
+ 000008BF  E8 00000000 E	    CALL    WriteString
+				
+ 000008C4  5E			    POP     ESI
+ 000008C5  5A			    POP     EDX
+ 000008C6  59			    POP     ECX
+ 000008C7  58			    POP     EAX
+ 000008C8  C3			    RET
+ 000008C9			ViewDoctorPatients ENDP
+				
+				
+				; 8. Hospital Statistics Dashboard
+ 000008C9			ShowDashboard PROC
+ 000008C9  50			    PUSH    EAX
+ 000008CA  53			    PUSH    EBX
+ 000008CB  51			    PUSH    ECX
+ 000008CC  52			    PUSH    EDX
+				
+ 000008CD  BA 00001D91 R	    MOV     EDX, OFFSET stat_hdr
+ 000008D2  E8 00000000 E	    CALL    WriteString
+				
+ 000008D7  BA 00001DC8 R	    MOV     EDX, OFFSET stat_reg_m
+ 000008DC  E8 00000000 E	    CALL    WriteString
+ 000008E1  A1 00000014 R	    MOV     EAX, patient_count
+ 000008E6  E8 00000000 E	    CALL    WriteDec
+ 000008EB  E8 00000000 E	    CALL    Crlf
+				
+ 000008F0  BA 00001DE7 R	    MOV     EDX, OFFSET stat_srv_m
+ 000008F5  E8 00000000 E	    CALL    WriteString
+ 000008FA  A1 0000000C R	    MOV     EAX, total_served
+ 000008FF  E8 00000000 E	    CALL    WriteDec
+ 00000904  E8 00000000 E	    CALL    Crlf
+				
+ 00000909  BA 00001E06 R	    MOV     EDX, OFFSET stat_wait_m
+ 0000090E  E8 00000000 E	    CALL    WriteString
+ 00000913  A1 0000001C R	    MOV     EAX, emerg_count
+ 00000918  03 05 0000004C R	    ADD     EAX, urgent_count
+ 0000091E  03 05 0000007C R	    ADD     EAX, normal_count
+ 00000924  E8 00000000 E	    CALL    WriteDec
+ 00000929  E8 00000000 E	    CALL    Crlf
+				
+ 0000092E  BA 00001E25 R	    MOV     EDX, OFFSET stat_emg_m
+ 00000933  E8 00000000 E	    CALL    WriteString
+ 00000938  A1 0000001C R	    MOV     EAX, emerg_count
+ 0000093D  E8 00000000 E	    CALL    WriteDec
+ 00000942  E8 00000000 E	    CALL    Crlf
+				
+ 00000947  BA 00001E44 R	    MOV     EDX, OFFSET stat_urg_m
+ 0000094C  E8 00000000 E	    CALL    WriteString
+ 00000951  A1 0000004C R	    MOV     EAX, urgent_count
+ 00000956  E8 00000000 E	    CALL    WriteDec
+ 0000095B  E8 00000000 E	    CALL    Crlf
+				
+ 00000960  BA 00001E63 R	    MOV     EDX, OFFSET stat_nrm_m
+ 00000965  E8 00000000 E	    CALL    WriteString
+ 0000096A  A1 0000007C R	    MOV     EAX, normal_count
+ 0000096F  E8 00000000 E	    CALL    WriteDec
+ 00000974  E8 00000000 E	    CALL    Crlf
+				
+ 00000979  BA 00001E82 R	    MOV     EDX, OFFSET stat_can_m
+ 0000097E  E8 00000000 E	    CALL    WriteString
+ 00000983  A1 00000010 R	    MOV     EAX, total_cancelled
+ 00000988  E8 00000000 E	    CALL    WriteDec
+ 0000098D  E8 00000000 E	    CALL    Crlf
+				
+				    ; Count available doctors
+ 00000992  33 C0		    XOR     EAX, EAX
+ 00000994  33 C9		    XOR     ECX, ECX
+ 00000996			SD_LOOP:
+ 00000996  80 B9 000000A8 R	    CMP     doc_avail[ECX], 1
+	   01
+ 0000099D  75 01		    JNE     SD_NEXT
+ 0000099F  40			    INC     EAX
+ 000009A0			SD_NEXT:
+ 000009A0  41			    INC     ECX
+ 000009A1  83 F9 04		    CMP     ECX, NUM_DOCTORS
+ 000009A4  72 F0		    JB      SD_LOOP
+				
+ 000009A6  BB 00000004		    MOV     EBX, NUM_DOCTORS
+ 000009AB  2B D8		    SUB     EBX, EAX                    ; Busy doctors = 4 - available
+				
+ 000009AD  BA 00001EA1 R	    MOV     EDX, OFFSET stat_dav_m
+ 000009B2  E8 00000000 E	    CALL    WriteString
+ 000009B7  E8 00000000 E	    CALL    WriteDec
+ 000009BC  E8 00000000 E	    CALL    Crlf
+				
+ 000009C1  BA 00001EC0 R	    MOV     EDX, OFFSET stat_dbs_m
+ 000009C6  E8 00000000 E	    CALL    WriteString
+ 000009CB  8B C3		    MOV     EAX, EBX
+ 000009CD  E8 00000000 E	    CALL    WriteDec
+ 000009D2  E8 00000000 E	    CALL    Crlf
+				
+ 000009D7  BA 00001B4E R	    MOV     EDX, OFFSET queue_ftr
+ 000009DC  E8 00000000 E	    CALL    WriteString
+				
+ 000009E1  5A			    POP     EDX
+ 000009E2  59			    POP     ECX
+ 000009E3  5B			    POP     EBX
+ 000009E4  58			    POP     EAX
+ 000009E5  C3			    RET
+ 000009E6			ShowDashboard ENDP
+				
+				
+				; 9. Save Records
+ 000009E6			SaveRecords PROC
+ 000009E6  50			    PUSH    EAX
+ 000009E7  51			    PUSH    ECX
+ 000009E8  52			    PUSH    EDX
+				
+ 000009E9  C7 05 00000000 R	    MOV     save_magic, SAVE_MAGIC_VAL
+	   32335148
+ 000009F3  BA 00001582 R	    MOV     EDX, OFFSET data_filename
+ 000009F8  E8 00000000 E	    CALL    CreateOutputFile
+ 000009FD  83 F8 FF		    CMP     EAX, INVALID_HANDLE_VALUE
+ 00000A00  74 3D		    JE      SR_ERR
+ 00000A02  A3 00001594 R	    MOV     file_handle, EAX
+				
+ 00000A07  BA 00000000 R	    MOV     EDX, OFFSET save_start
+ 00000A0C  B9 0000150C R	    MOV     ECX, OFFSET save_end
+ 00000A11  2B CA		    SUB     ECX, EDX
+ 00000A13  E8 00000000 E	    CALL    WriteToFile
+ 00000A18  50			    PUSH    EAX
+ 00000A19  A1 00001594 R	    MOV     EAX, file_handle
+ 00000A1E  E8 00000000 E	    CALL    CloseFile
+ 00000A23  58			    POP     EAX
+				
+ 00000A24  B9 0000150C R	    MOV     ECX, OFFSET save_end
+ 00000A29  81 E9 00000000 R	    SUB     ECX, OFFSET save_start
+ 00000A2F  3B C1		    CMP     EAX, ECX
+ 00000A31  75 0C		    JNE     SR_ERR
+				
+ 00000A33  BA 00001F43 R	    MOV     EDX, OFFSET save_ok_m
+ 00000A38  E8 00000000 E	    CALL    WriteString
+ 00000A3D  EB 0A		    JMP     SR_DONE
+ 00000A3F			SR_ERR:
+ 00000A3F  BA 00001F70 R	    MOV     EDX, OFFSET save_err_m
+ 00000A44  E8 00000000 E	    CALL    WriteString
+ 00000A49			SR_DONE:
+ 00000A49  5A			    POP     EDX
+ 00000A4A  59			    POP     ECX
+ 00000A4B  58			    POP     EAX
+ 00000A4C  C3			    RET
+ 00000A4D			SaveRecords ENDP
+				
+				
+				; LoadRecords : Loads saved records on startup if hospital_data.dat is valid.
+ 00000A4D			LoadRecords PROC
+ 00000A4D  50			    PUSH    EAX
+ 00000A4E  51			    PUSH    ECX
+ 00000A4F  52			    PUSH    EDX
+				
+ 00000A50  BA 00001582 R	    MOV     EDX, OFFSET data_filename
+ 00000A55  E8 00000000 E	    CALL    OpenInputFile
+ 00000A5A  83 F8 FF		    CMP     EAX, INVALID_HANDLE_VALUE
+ 00000A5D  74 4D		    JE      LR_NONE
+ 00000A5F  A3 00001594 R	    MOV     file_handle, EAX
+				
+ 00000A64  BA 00000000 R	    MOV     EDX, OFFSET save_start
+ 00000A69  B9 0000150C R	    MOV     ECX, OFFSET save_end
+ 00000A6E  2B CA		    SUB     ECX, EDX
+ 00000A70  E8 00000000 E	    CALL    ReadFromFile
+ 00000A75  9C			    PUSHFD
+ 00000A76  50			    PUSH    EAX
+ 00000A77  A1 00001594 R	    MOV     EAX, file_handle
+ 00000A7C  E8 00000000 E	    CALL    CloseFile
+ 00000A81  58			    POP     EAX
+ 00000A82  9D			    POPFD
+ 00000A83  72 27		    JC      LR_NONE
+				
+ 00000A85  B9 0000150C R	    MOV     ECX, OFFSET save_end
+ 00000A8A  81 E9 00000000 R	    SUB     ECX, OFFSET save_start
+ 00000A90  3B C1		    CMP     EAX, ECX
+ 00000A92  75 18		    JNE     LR_NONE
+ 00000A94  81 3D 00000000 R	    CMP     save_magic, SAVE_MAGIC_VAL
+	   32335148
+ 00000A9E  75 0C		    JNE     LR_NONE
+				
+ 00000AA0  BA 00001EDF R	    MOV     EDX, OFFSET load_ok_m
+ 00000AA5  E8 00000000 E	    CALL    WriteString
+ 00000AAA  EB 0A		    JMP     LR_DONE
+ 00000AAC			LR_NONE:
+ 00000AAC  BA 00001F15 R	    MOV     EDX, OFFSET load_none_m
+ 00000AB1  E8 00000000 E	    CALL    WriteString
+ 00000AB6			LR_DONE:
+ 00000AB6  5A			    POP     EDX
+ 00000AB7  59			    POP     ECX
+ 00000AB8  58			    POP     EAX
+ 00000AB9  C3			    RET
+ 00000ABA			LoadRecords ENDP
+				
+				END main
+Microsoft (R) Macro Assembler Version 14.51.36252.0	    12/17/26 13:09:08
+hospital_queue_32.asm					     Symbols 2 - 1
+
+
+
+
+Structures and Unions:
+
+                N a m e                  Size
+                                         Offset      Type
+
+CONSOLE_CURSOR_INFO  . . . . . .	 00000008
+  dwSize . . . . . . . . . . . .	 00000000	 DWord
+  bVisible . . . . . . . . . . .	 00000004	 DWord
+CONSOLE_SCREEN_BUFFER_INFO . . .	 00000016
+  dwSize . . . . . . . . . . . .	 00000000	 DWord
+  dwCursorPosition . . . . . . .	 00000004	 DWord
+  wAttributes  . . . . . . . . .	 00000008	 Word
+  srWindow . . . . . . . . . . .	 0000000A	 QWord
+  dwMaximumWindowSize  . . . . .	 00000012	 DWord
+COORD  . . . . . . . . . . . . .	 00000004
+  X  . . . . . . . . . . . . . .	 00000000	 Word
+  Y  . . . . . . . . . . . . . .	 00000002	 Word
+FILETIME . . . . . . . . . . . .	 00000008
+  loDateTime . . . . . . . . . .	 00000000	 DWord
+  hiDateTime . . . . . . . . . .	 00000004	 DWord
+FOCUS_EVENT_RECORD . . . . . . .	 00000004
+  bSetFocus  . . . . . . . . . .	 00000000	 DWord
+FPU_ENVIRON  . . . . . . . . . .	 0000001C
+  controlWord  . . . . . . . . .	 00000000	 Word
+  statusWord . . . . . . . . . .	 00000004	 Word
+  tagWord  . . . . . . . . . . .	 00000008	 Word
+  instrPointerOffset . . . . . .	 0000000C	 DWord
+  instrPointerSelector . . . . .	 00000010	 DWord
+  operandPointerOffset . . . . .	 00000014	 DWord
+  operandPointerSelector . . . .	 00000018	 Word
+INPUT_RECORD . . . . . . . . . .	 00000014
+  EventType  . . . . . . . . . .	 00000000	 Word
+  Event  . . . . . . . . . . . .	 00000004	 XmmWord
+  bKeyDown . . . . . . . . . . .	 00000000	 DWord
+  wRepeatCount . . . . . . . . .	 00000004	 Word
+  wVirtualKeyCode  . . . . . . .	 00000006	 Word
+  wVirtualScanCode . . . . . . .	 00000008	 Word
+  uChar  . . . . . . . . . . . .	 0000000A	 Word
+  UnicodeChar  . . . . . . . . .	 00000000	 Word
+  AsciiChar  . . . . . . . . . .	 00000000	 Byte
+  dwControlKeyState  . . . . . .	 0000000C	 DWord
+  dwMousePosition  . . . . . . .	 00000000	 DWord
+  dwButtonState  . . . . . . . .	 00000004	 DWord
+  dwMouseControlKeyState . . . .	 00000008	 DWord
+  dwEventFlags . . . . . . . . .	 0000000C	 DWord
+  dwSize . . . . . . . . . . . .	 00000000	 DWord
+  dwCommandId  . . . . . . . . .	 00000000	 DWord
+  bSetFocus  . . . . . . . . . .	 00000000	 DWord
+KEY_EVENT_RECORD . . . . . . . .	 00000010
+  bKeyDown . . . . . . . . . . .	 00000000	 DWord
+  wRepeatCount . . . . . . . . .	 00000004	 Word
+  wVirtualKeyCode  . . . . . . .	 00000006	 Word
+  wVirtualScanCode . . . . . . .	 00000008	 Word
+  uChar  . . . . . . . . . . . .	 0000000A	 Word
+  UnicodeChar  . . . . . . . . .	 00000000	 Word
+  AsciiChar  . . . . . . . . . .	 00000000	 Byte
+  dwControlKeyState  . . . . . .	 0000000C	 DWord
+MENU_EVENT_RECORD  . . . . . . .	 00000004
+  dwCommandId  . . . . . . . . .	 00000000	 DWord
+MOUSE_EVENT_RECORD . . . . . . .	 00000010
+  dwMousePosition  . . . . . . .	 00000000	 DWord
+  dwButtonState  . . . . . . . .	 00000004	 DWord
+  dwMouseControlKeyState . . . .	 00000008	 DWord
+  dwEventFlags . . . . . . . . .	 0000000C	 DWord
+PATIENT  . . . . . . . . . . . .	 00000034
+  id . . . . . . . . . . . . . .	 00000000	 DWord
+  token  . . . . . . . . . . . .	 00000004	 DWord
+  age  . . . . . . . . . . . . .	 00000008	 DWord
+  doctor_idx . . . . . . . . . .	 0000000C	 DWord
+  priority . . . . . . . . . . .	 00000010	 Byte
+  status . . . . . . . . . . . .	 00000011	 Byte
+  gender . . . . . . . . . . . .	 00000012	 Byte
+  pad  . . . . . . . . . . . . .	 00000013	 Byte
+  p_name . . . . . . . . . . . .	 00000014	 Byte
+SMALL_RECT . . . . . . . . . . .	 00000008
+  Left . . . . . . . . . . . . .	 00000000	 Word
+  Top  . . . . . . . . . . . . .	 00000002	 Word
+  Right  . . . . . . . . . . . .	 00000004	 Word
+  Bottom . . . . . . . . . . . .	 00000006	 Word
+SYSTEMTIME . . . . . . . . . . .	 00000010
+  wYear  . . . . . . . . . . . .	 00000000	 Word
+  wMonth . . . . . . . . . . . .	 00000002	 Word
+  wDayOfWeek . . . . . . . . . .	 00000004	 Word
+  wDay . . . . . . . . . . . . .	 00000006	 Word
+  wHour  . . . . . . . . . . . .	 00000008	 Word
+  wMinute  . . . . . . . . . . .	 0000000A	 Word
+  wSecond  . . . . . . . . . . .	 0000000C	 Word
+  wMilliseconds  . . . . . . . .	 0000000E	 Word
+WINDOW_BUFFER_SIZE_RECORD  . . .	 00000004
+  dwSize . . . . . . . . . . . .	 00000000	 DWord
+
+
+Segments and Groups:
+
+                N a m e                 Size     Length   Align   Combine Class
+
+FLAT . . . . . . . . . . . . . .	GROUP
+STACK  . . . . . . . . . . . . .	32 Bit	 00001000 Para	  Stack	  'STACK'	 
+_DATA  . . . . . . . . . . . . .	32 Bit	 00001FE7 Para	  Public  'DATA'	
+_TEXT  . . . . . . . . . . . . .	32 Bit	 00000ABA Para	  Public  'CODE'	
+
+
+Procedures, parameters, and locals:
+
+                N a m e                 Type     Value    Attr
+
+AddPatient . . . . . . . . . . .	P Near	 0000044D _TEXT	Length= 0000018D Public STDCALL
+  AP_NAME  . . . . . . . . . . .	L Near	 0000046B _TEXT	
+  AP_AGE . . . . . . . . . . . .	L Near	 0000047F _TEXT	
+  AP_BAD_AGE . . . . . . . . . .	L Near	 00000497 _TEXT	
+  AP_AGE_OK  . . . . . . . . . .	L Near	 000004A3 _TEXT	
+  AP_GENDER  . . . . . . . . . .	L Near	 000004A8 _TEXT	
+  AP_GOK . . . . . . . . . . . .	L Near	 000004CF _TEXT	
+  AP_PRIO  . . . . . . . . . . .	L Near	 000004D4 _TEXT	
+  AP_PRIO_OK . . . . . . . . . .	L Near	 000004F6 _TEXT	
+  AP_STORE . . . . . . . . . . .	L Near	 00000511 _TEXT	
+  AP_DONE  . . . . . . . . . . .	L Near	 000005D3 _TEXT	
+AssignDoctor . . . . . . . . . .	P Near	 000007A8 _TEXT	Length= 000000A7 Public STDCALL
+  AD_FIND_DOC  . . . . . . . . .	L Near	 000007CD _TEXT	
+  AD_FOUND_DOC . . . . . . . . .	L Near	 000007E8 _TEXT	
+  AD_ALREADY . . . . . . . . . .	L Near	 00000827 _TEXT	
+  AD_NOT_WAIT  . . . . . . . . .	L Near	 00000833 _TEXT	
+  AD_MISS  . . . . . . . . . . .	L Near	 0000083F _TEXT	
+  AD_DONE  . . . . . . . . . . .	L Near	 00000849 _TEXT	
+CallNext . . . . . . . . . . . .	P Near	 000005DA _TEXT	Length= 00000095 Public STDCALL
+  CN_URGENT  . . . . . . . . . .	L Near	 000005FE _TEXT	
+  CN_NORMAL  . . . . . . . . . .	L Near	 0000061D _TEXT	
+  CN_SERVE . . . . . . . . . . .	L Near	 0000063A _TEXT	
+  CN_EMPTY . . . . . . . . . . .	L Near	 0000065F _TEXT	
+  CN_DONE  . . . . . . . . . . .	L Near	 00000669 _TEXT	
+CancelPatient  . . . . . . . . .	P Near	 0000073B _TEXT	Length= 0000006D Public STDCALL
+  CP_NOT_WAIT  . . . . . . . . .	L Near	 0000078C _TEXT	
+  CP_MISS  . . . . . . . . . . .	L Near	 00000798 _TEXT	
+  CP_DONE  . . . . . . . . . . .	L Near	 000007A2 _TEXT	
+CloseFile  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+CloseHandle  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+Clrscr . . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+CreateFileA  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+CreateOutputFile . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+Crlf . . . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+Delay  . . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+DequeueIndex . . . . . . . . . .	P Near	 00000264 _TEXT	Length= 00000014 Public STDCALL
+  DQI_OK . . . . . . . . . . . .	L Near	 00000272 _TEXT	
+DisplaySingleQueue . . . . . . .	P Near	 0000066F _TEXT	Length= 00000044 Public STDCALL
+  DSQ_LOOP . . . . . . . . . . .	L Near	 0000069C _TEXT	
+  DSQ_NEXT . . . . . . . . . . .	L Near	 000006AC _TEXT	
+  DSQ_DONE . . . . . . . . . . .	L Near	 000006AE _TEXT	
+DumpMem  . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+DumpRegs . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+EnqueueIndex . . . . . . . . . .	P Near	 0000023B _TEXT	Length= 00000029 Public STDCALL
+  EQI_FULL . . . . . . . . . . .	L Near	 0000025F _TEXT	
+  EQI_DONE . . . . . . . . . . .	L Near	 00000261 _TEXT	
+ExitProcess  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+FileTimeToDosDateTime  . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+FileTimeToSystemTime . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+FindPatientByQuery . . . . . . .	P Near	 000003B6 _TEXT	Length= 00000097 Public STDCALL
+  FPQ_MODE . . . . . . . . . . .	L Near	 000003BA _TEXT	
+  FPQ_BAD  . . . . . . . . . . .	L Near	 000003D5 _TEXT	
+  FPQ_BY_ID  . . . . . . . . . .	L Near	 000003E1 _TEXT	
+  FPQ_ID_L . . . . . . . . . . .	L Near	 000003FF _TEXT	
+  FPQ_BY_TOK . . . . . . . . . .	L Near	 00000412 _TEXT	
+  FPQ_TOK_L  . . . . . . . . . .	L Near	 00000430 _TEXT	
+  FPQ_MISS . . . . . . . . . . .	L Near	 00000442 _TEXT	
+  FPQ_HIT  . . . . . . . . . . .	L Near	 00000445 _TEXT	
+  FPQ_DONE . . . . . . . . . . .	L Near	 00000448 _TEXT	
+FlushConsoleInputBuffer  . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+FormatMessageA . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetCommandLineA  . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetCommandTail . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetConsoleCP . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetConsoleCursorInfo . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetConsoleMode . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetConsoleScreenBufferInfo . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetDateTime  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetFileTime  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetKeyState  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetLastError . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetLocalTime . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetMaxXY . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetMseconds  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetNumberOfConsoleInputEvents  .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetPatientPtr  . . . . . . . . .	P Near	 000001E7 _TEXT	Length= 00000013 Public STDCALL
+GetProcessHeap . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetQueueInfo . . . . . . . . . .	P Near	 000001FA _TEXT	Length= 00000041 Public STDCALL
+  GQI_E  . . . . . . . . . . . .	L Near	 00000208 _TEXT	
+  GQI_U  . . . . . . . . . . . .	L Near	 00000219 _TEXT	
+  GQI_N  . . . . . . . . . . . .	L Near	 0000022A _TEXT	
+GetStdHandle . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetSystemTime  . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetTextColor . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetTickCount . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+Gotoxy . . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+HeapAlloc  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+HeapCreate . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+HeapDestroy  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+HeapFree . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+HeapSize . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+IsDigit  . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+LoadRecords  . . . . . . . . . .	P Near	 00000A4D _TEXT	Length= 0000006D Public STDCALL
+  LR_NONE  . . . . . . . . . . .	L Near	 00000AAC _TEXT	
+  LR_DONE  . . . . . . . . . . .	L Near	 00000AB6 _TEXT	
+LocalFree  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+MessageBoxA  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+MsgBoxAsk  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+MsgBox . . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+OpenInputFile  . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ParseDecimal32 . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ParseInteger32 . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ParsePatientID . . . . . . . . .	P Near	 00000197 _TEXT	Length= 00000050 Public STDCALL
+  PID_SKIP . . . . . . . . . . .	L Near	 000001BD _TEXT	
+  PID_CHK  . . . . . . . . . . .	L Near	 000001BE _TEXT	
+  PID_LOOP . . . . . . . . . . .	L Near	 000001C7 _TEXT	
+  PID_PARSE  . . . . . . . . . .	L Near	 000001D9 _TEXT	
+  PID_FAIL . . . . . . . . . . .	L Near	 000001E2 _TEXT	
+  PID_DONE . . . . . . . . . . .	L Near	 000001E3 _TEXT	
+PeekConsoleInputA  . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+PrintPatientDetails  . . . . . .	P Near	 000002DB _TEXT	Length= 000000DB Public STDCALL
+  PPD_CHK_U  . . . . . . . . . .	L Near	 0000034F _TEXT	
+  PPD_PRIO_OUT . . . . . . . . .	L Near	 00000358 _TEXT	
+  PPD_NO_DOC . . . . . . . . . .	L Near	 00000378 _TEXT	
+  PPD_DOC_OUT  . . . . . . . . .	L Near	 0000037D _TEXT	
+  PPD_CHK_C  . . . . . . . . . .	L Near	 0000039F _TEXT	
+  PPD_STAT_OUT . . . . . . . . .	L Near	 000003A8 _TEXT	
+PrintPatientID . . . . . . . . .	P Near	 0000016A _TEXT	Length= 0000002D Public STDCALL
+  PPID_NUM . . . . . . . . . . .	L Near	 0000018D _TEXT	
+Random32 . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+RandomRange  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+Randomize  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadChar . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadConsoleA . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadConsoleInputA  . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadDec  . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadFile . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadFloat  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadFromFile . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadHex  . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadInt  . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadKeyFlush . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadKey  . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadNonEmptyString . . . . . . .	P Near	 0000010E _TEXT	Length= 00000030 Public STDCALL
+  RNES_LOOP  . . . . . . . . . .	L Near	 00000117 _TEXT	
+  RNES_OK  . . . . . . . . . . .	L Near	 00000138 _TEXT	
+ReadString . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadUnsignedInt  . . . . . . . .	P Near	 000000C8 _TEXT	Length= 00000046 Public STDCALL
+  RUI_CHK  . . . . . . . . . . .	L Near	 000000E5 _TEXT	
+  RUI_FAIL . . . . . . . . . . .	L Near	 0000010A _TEXT	
+  RUI_DONE . . . . . . . . . . .	L Near	 0000010B _TEXT	
+ReadUpperChar  . . . . . . . . .	P Near	 0000013E _TEXT	Length= 0000002C Public STDCALL
+  RUC_EMPTY  . . . . . . . . . .	L Near	 00000165 _TEXT	
+  RUC_DONE . . . . . . . . . . .	L Near	 00000167 _TEXT	
+ReleaseDoctor  . . . . . . . . .	P Near	 000002BE _TEXT	Length= 0000001D Public STDCALL
+  RD_DONE  . . . . . . . . . . .	L Near	 000002D9 _TEXT	
+RemoveFromQueue  . . . . . . . .	P Near	 00000278 _TEXT	Length= 00000046 Public STDCALL
+  RFQ_FIND . . . . . . . . . . .	L Near	 00000287 _TEXT	
+  RFQ_NEXT . . . . . . . . . . .	L Near	 00000294 _TEXT	
+  RFQ_FAIL . . . . . . . . . . .	L Near	 00000299 _TEXT	
+  RFQ_FOUND  . . . . . . . . . .	L Near	 0000029C _TEXT	
+  RFQ_SHIFT  . . . . . . . . . .	L Near	 0000029D _TEXT	
+  RFQ_SRC_OK . . . . . . . . . .	L Near	 000002AB _TEXT	
+  RFQ_SHIFT_DONE . . . . . . . .	L Near	 000002B6 _TEXT	
+  RFQ_DONE . . . . . . . . . . .	L Near	 000002B9 _TEXT	
+SaveRecords  . . . . . . . . . .	P Near	 000009E6 _TEXT	Length= 00000067 Public STDCALL
+  SR_ERR . . . . . . . . . . . .	L Near	 00000A3F _TEXT	
+  SR_DONE  . . . . . . . . . . .	L Near	 00000A49 _TEXT	
+SearchPatient  . . . . . . . . .	P Near	 0000071E _TEXT	Length= 0000001D Public STDCALL
+  SP_MISS  . . . . . . . . . . .	L Near	 0000072E _TEXT	
+  SP_DONE  . . . . . . . . . . .	L Near	 00000738 _TEXT	
+SetConsoleCursorInfo . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SetConsoleCursorPosition . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SetConsoleMode . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SetConsoleScreenBufferSize . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SetConsoleTextAttribute  . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SetConsoleTitleA . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SetConsoleWindowInfo . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SetFilePointer . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SetLocalTime . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SetTextColor . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ShowDashboard  . . . . . . . . .	P Near	 000008C9 _TEXT	Length= 0000011D Public STDCALL
+  SD_LOOP  . . . . . . . . . . .	L Near	 00000996 _TEXT	
+  SD_NEXT  . . . . . . . . . . .	L Near	 000009A0 _TEXT	
+ShowFPUStack . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ShowQueues . . . . . . . . . . .	P Near	 000006B3 _TEXT	Length= 0000006B Public STDCALL
+Sleep  . . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+StrLength  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+Str_compare  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+Str_copy . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+Str_length . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+Str_trim . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+Str_ucase  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SystemTimeToFileTime . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ViewDoctorPatients . . . . . . .	P Near	 0000084F _TEXT	Length= 0000007A Public STDCALL
+  VDP_LOOP . . . . . . . . . . .	L Near	 0000085F _TEXT	
+  VDP_AVAIL  . . . . . . . . . .	L Near	 000008AA _TEXT	
+  VDP_NEXT . . . . . . . . . . .	L Near	 000008B4 _TEXT	
+WaitMsg  . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteBinB  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteBin . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteChar  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteConsoleA  . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteConsoleOutputAttribute  . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteConsoleOutputCharacterA . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteDec . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteFile  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteFloat . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteHexB  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteHex . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteInt . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteStackFrameName  . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteStackFrame  . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteString  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteToFile  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteWindowsMsg  . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+main . . . . . . . . . . . . . .	P Near	 00000000 _TEXT	Length= 000000C8 Public STDCALL
+  MENU_LOOP  . . . . . . . . . .	L Near	 0000000F _TEXT	
+  BAD_CHOICE . . . . . . . . . .	L Near	 00000052 _TEXT	
+  OPT_1  . . . . . . . . . . . .	L Near	 0000005E _TEXT	
+  OPT_2  . . . . . . . . . . . .	L Near	 00000065 _TEXT	
+  OPT_3  . . . . . . . . . . . .	L Near	 0000006C _TEXT	
+  OPT_4  . . . . . . . . . . . .	L Near	 00000073 _TEXT	
+  OPT_5  . . . . . . . . . . . .	L Near	 0000007A _TEXT	
+  OPT_6  . . . . . . . . . . . .	L Near	 00000081 _TEXT	
+  OPT_7  . . . . . . . . . . . .	L Near	 00000088 _TEXT	
+  OPT_8  . . . . . . . . . . . .	L Near	 0000008F _TEXT	
+  OPT_9  . . . . . . . . . . . .	L Near	 00000099 _TEXT	
+  OPT_10 . . . . . . . . . . . .	L Near	 000000A3 _TEXT	
+printf . . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External C
+scanf  . . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External C
+wsprintfA  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External C
+
+
+Symbols:
+
+                N a m e                 Type     Value    Attr
+
+@CodeSize  . . . . . . . . . . .	Number	 00000000h   
+@DataSize  . . . . . . . . . . .	Number	 00000000h   
+@Interface . . . . . . . . . . .	Number	 00000003h   
+@Model . . . . . . . . . . . . .	Number	 00000007h   
+@code  . . . . . . . . . . . . .	Text   	 _TEXT
+@data  . . . . . . . . . . . . .	Text   	 FLAT
+@fardata?  . . . . . . . . . . .	Text   	 FLAT
+@fardata . . . . . . . . . . . .	Text   	 FLAT
+@stack . . . . . . . . . . . . .	Text   	 FLAT
+ALT_MASK . . . . . . . . . . . .	Number	 00000003h   
+BUF_LEN  . . . . . . . . . . . .	Number	 00000040h   
+CAPSLOCK_ON  . . . . . . . . . .	Number	 00000080h   
+CREATE_ALWAYS  . . . . . . . . .	Number	 00000002h   
+CREATE_NEW . . . . . . . . . . .	Number	 00000001h   
+CTRL_MASK  . . . . . . . . . . .	Number	 0000000Ch   
+CreateFile . . . . . . . . . . .	Text   	 CreateFileA
+DO_NOT_SHARE . . . . . . . . . .	Number	 00000000h   
+ENABLE_ECHO_INPUT  . . . . . . .	Number	 00000004h   
+ENABLE_LINE_INPUT  . . . . . . .	Number	 00000002h   
+ENABLE_MOUSE_INPUT . . . . . . .	Number	 00000010h   
+ENABLE_PROCESSED_INPUT . . . . .	Number	 00000001h   
+ENABLE_PROCESSED_OUTPUT  . . . .	Number	 00000001h   
+ENABLE_WINDOW_INPUT  . . . . . .	Number	 00000008h   
+ENABLE_WRAP_AT_EOL_OUTPUT  . . .	Number	 00000002h   
+ENHANCED_KEY . . . . . . . . . .	Number	 00000100h   
+FALSE  . . . . . . . . . . . . .	Number	 00000000h   
+FILE_APPEND_DATA . . . . . . . .	Number	 00000004h   
+FILE_ATTRIBUTE_ARCHIVE . . . . .	Number	 00000020h   
+FILE_ATTRIBUTE_COMPRESSED  . . .	Number	 00000800h   
+FILE_ATTRIBUTE_DEVICE  . . . . .	Number	 00000040h   
+FILE_ATTRIBUTE_DIRECTORY . . . .	Number	 00000010h   
+FILE_ATTRIBUTE_ENCRYPTED . . . .	Number	 00004000h   
+FILE_ATTRIBUTE_HIDDEN  . . . . .	Number	 00000002h   
+FILE_ATTRIBUTE_NORMAL  . . . . .	Number	 00000080h   
+FILE_ATTRIBUTE_NOT_CONTENT_INDEXED .	Number	 00002000h   
+FILE_ATTRIBUTE_OFFLINE . . . . .	Number	 00001000h   
+FILE_ATTRIBUTE_READONLY  . . . .	Number	 00000001h   
+FILE_ATTRIBUTE_REPARSE_POINT . .	Number	 00000400h   
+FILE_ATTRIBUTE_SPARSE_FILE . . .	Number	 00000200h   
+FILE_ATTRIBUTE_SYSTEM  . . . . .	Number	 00000004h   
+FILE_ATTRIBUTE_TEMPORARY . . . .	Number	 00000100h   
+FILE_BEGIN . . . . . . . . . . .	Number	 00000000h   
+FILE_CURRENT . . . . . . . . . .	Number	 00000001h   
+FILE_DELETE_CHILD  . . . . . . .	Number	 00000040h   
+FILE_END . . . . . . . . . . . .	Number	 00000002h   
+FILE_READ_DATA . . . . . . . . .	Number	 00000001h   
+FILE_SHARE_DELETE  . . . . . . .	Number	 00000004h   
+FILE_SHARE_READ  . . . . . . . .	Number	 00000001h   
+FILE_SHARE_WRITE . . . . . . . .	Number	 00000002h   
+FILE_WRITE_DATA  . . . . . . . .	Number	 00000002h   
+FOCUS_EVENT  . . . . . . . . . .	Number	 00000010h   
+FORMAT_MESSAGE_ALLOCATE_BUFFER .	Number	 00000100h   
+FORMAT_MESSAGE_FROM_SYSTEM . . .	Number	 00001000h   
+FormatMessage  . . . . . . . . .	Text   	 FormatMessageA
+GENERIC_ALL  . . . . . . . . . .	Number	 10000000h   
+GENERIC_EXECUTE  . . . . . . . .	Number	 20000000h   
+GENERIC_READ . . . . . . . . . .	Number	 -80000000h   
+GENERIC_WRITE  . . . . . . . . .	Number	 40000000h   
+GetCommandLine . . . . . . . . .	Text   	 GetCommandLineA
+HANDLE . . . . . . . . . . . . .	Text   	 DWORD
+HEAP_GENERATE_EXCEPTIONS . . . .	Number	 00000004h   
+HEAP_GROWABLE  . . . . . . . . .	Number	 00000002h   
+HEAP_NO_SERIALIZE  . . . . . . .	Number	 00000001h   
+HEAP_REALLOC_IN_PLACE_ONLY . . .	Number	 00000010h   
+HEAP_ZERO_MEMORY . . . . . . . .	Number	 00000008h   
+IDABORT  . . . . . . . . . . . .	Number	 00000003h   
+IDCANCEL . . . . . . . . . . . .	Number	 00000002h   
+IDCLOSE  . . . . . . . . . . . .	Number	 00000008h   
+IDCONTINUE . . . . . . . . . . .	Number	 0000000Bh   
+IDHELP . . . . . . . . . . . . .	Number	 00000009h   
+IDIGNORE . . . . . . . . . . . .	Number	 00000005h   
+IDNO . . . . . . . . . . . . . .	Number	 00000007h   
+IDOK . . . . . . . . . . . . . .	Number	 00000001h   
+IDRETRY  . . . . . . . . . . . .	Number	 00000004h   
+IDTIMEOUT  . . . . . . . . . . .	Number	 00007D00h   
+IDTRYAGAIN . . . . . . . . . . .	Number	 0000000Ah   
+IDYES  . . . . . . . . . . . . .	Number	 00000006h   
+INVALID_HANDLE_VALUE . . . . . .	Number	 -00000001h   
+KBDOWN_FLAG  . . . . . . . . . .	Number	 00000001h   
+KEY_EVENT  . . . . . . . . . . .	Number	 00000001h   
+KEY_MASKS  . . . . . . . . . . .	Number	 0000001Fh   
+LEFT_ALT_PRESSED . . . . . . . .	Number	 00000002h   
+LEFT_CTRL_PRESSED  . . . . . . .	Number	 00000008h   
+MAX_PATIENTS . . . . . . . . . .	Number	 00000064h   
+MAX_SIZE . . . . . . . . . . . .	Number	 0000000Ah   
+MAX_TOKEN  . . . . . . . . . . .	Number	 00000063h   
+MB_ABORTRETRYIGNORE  . . . . . .	Number	 00000002h   
+MB_APPLMODAL . . . . . . . . . .	Number	 00000000h   
+MB_CANCELTRYCONTINUE . . . . . .	Number	 00000006h   
+MB_DEFBUTTON1  . . . . . . . . .	Number	 00000000h   
+MB_DEFBUTTON2  . . . . . . . . .	Number	 00000100h   
+MB_DEFBUTTON3  . . . . . . . . .	Number	 00000200h   
+MB_DEFBUTTON4  . . . . . . . . .	Number	 00000300h   
+MB_HELP  . . . . . . . . . . . .	Number	 00004000h   
+MB_ICONASTERISK  . . . . . . . .	Number	 00000040h   
+MB_ICONERROR . . . . . . . . . .	Number	 00000010h   
+MB_ICONEXCLAMATION . . . . . . .	Number	 00000030h   
+MB_ICONHAND  . . . . . . . . . .	Number	 00000010h   
+MB_ICONINFORMATION . . . . . . .	Number	 00000040h   
+MB_ICONQUESTION  . . . . . . . .	Number	 00000020h   
+MB_ICONSTOP  . . . . . . . . . .	Number	 00000010h   
+MB_ICONWARNING . . . . . . . . .	Number	 00000030h   
+MB_OKCANCEL  . . . . . . . . . .	Number	 00000001h   
+MB_OK  . . . . . . . . . . . . .	Number	 00000000h   
+MB_RETRYCANCEL . . . . . . . . .	Number	 00000005h   
+MB_SYSTEMMODAL . . . . . . . . .	Number	 00001000h   
+MB_TASKMODAL . . . . . . . . . .	Number	 00002000h   
+MB_USERICON  . . . . . . . . . .	Number	 00000080h   
+MB_YESNOCANCEL . . . . . . . . .	Number	 00000003h   
+MB_YESNO . . . . . . . . . . . .	Number	 00000004h   
+MENU_EVENT . . . . . . . . . . .	Number	 00000008h   
+MOUSE_EVENT  . . . . . . . . . .	Number	 00000002h   
+MessageBox . . . . . . . . . . .	Text   	 MessageBoxA
+NAME_LEN . . . . . . . . . . . .	Number	 00000020h   
+NULL . . . . . . . . . . . . . .	Number	 00000000h   
+NUMLOCK_ON . . . . . . . . . . .	Number	 00000020h   
+NUM_DOCTORS  . . . . . . . . . .	Number	 00000004h   
+OPEN_ALWAYS  . . . . . . . . . .	Number	 00000004h   
+OPEN_EXISTING  . . . . . . . . .	Number	 00000003h   
+PeekConsoleInput . . . . . . . .	Text   	 PeekConsoleInputA
+RIGHT_ALT_PRESSED  . . . . . . .	Number	 00000001h   
+RIGHT_CTRL_PRESSED . . . . . . .	Number	 00000004h   
+ReadConsoleInput . . . . . . . .	Text   	 ReadConsoleInputA
+ReadConsole  . . . . . . . . . .	Text   	 ReadConsoleA
+SAVE_MAGIC_VAL . . . . . . . . .	Number	 32335148h   
+SCROLLLOCK_ON  . . . . . . . . .	Number	 00000040h   
+SHIFT_MASK . . . . . . . . . . .	Number	 00000010h   
+SHIFT_PRESSED  . . . . . . . . .	Number	 00000010h   
+STATUS_CANCEL  . . . . . . . . .	Number	 00000002h   
+STATUS_SERVED  . . . . . . . . .	Number	 00000001h   
+STATUS_WAITING . . . . . . . . .	Number	 00000000h   
+STD_ERROR_HANDLE . . . . . . . .	Number	 -0000000Ch   
+STD_INPUT_HANDLE . . . . . . . .	Number	 -0000000Ah   
+STD_OUTPUT_HANDLE  . . . . . . .	Number	 -0000000Bh   
+SetConsoleTitle  . . . . . . . .	Text   	 SetConsoleTitleA
+TAB  . . . . . . . . . . . . . .	Number	 00000009h   
+TRUE . . . . . . . . . . . . . .	Number	 00000001h   
+TRUNCATE_EXISTING  . . . . . . .	Number	 00000005h   
+VK_11  . . . . . . . . . . . . .	Number	 000000BDh   
+VK_12  . . . . . . . . . . . . .	Number	 000000BBh   
+VK_ADD . . . . . . . . . . . . .	Number	 0000006Bh   
+VK_BACK  . . . . . . . . . . . .	Number	 00000008h   
+VK_CANCEL  . . . . . . . . . . .	Number	 00000003h   
+VK_CAPITAL . . . . . . . . . . .	Number	 00000014h   
+VK_CLEAR . . . . . . . . . . . .	Number	 0000000Ch   
+VK_CONTROL . . . . . . . . . . .	Number	 00000011h   
+VK_DECIMAL . . . . . . . . . . .	Number	 0000006Eh   
+VK_DELETE  . . . . . . . . . . .	Number	 0000002Eh   
+VK_DIVIDE  . . . . . . . . . . .	Number	 0000006Fh   
+VK_DOWN  . . . . . . . . . . . .	Number	 00000028h   
+VK_END . . . . . . . . . . . . .	Number	 00000023h   
+VK_ESCAPE  . . . . . . . . . . .	Number	 0000001Bh   
+VK_EXECUTE . . . . . . . . . . .	Number	 0000002Bh   
+VK_F10 . . . . . . . . . . . . .	Number	 00000079h   
+VK_F11 . . . . . . . . . . . . .	Number	 0000007Ah   
+VK_F12 . . . . . . . . . . . . .	Number	 0000007Bh   
+VK_F13 . . . . . . . . . . . . .	Number	 0000007Ch   
+VK_F14 . . . . . . . . . . . . .	Number	 0000007Dh   
+VK_F15 . . . . . . . . . . . . .	Number	 0000007Eh   
+VK_F16 . . . . . . . . . . . . .	Number	 0000007Fh   
+VK_F17 . . . . . . . . . . . . .	Number	 00000080h   
+VK_F18 . . . . . . . . . . . . .	Number	 00000081h   
+VK_F19 . . . . . . . . . . . . .	Number	 00000082h   
+VK_F1  . . . . . . . . . . . . .	Number	 00000070h   
+VK_F20 . . . . . . . . . . . . .	Number	 00000083h   
+VK_F21 . . . . . . . . . . . . .	Number	 00000084h   
+VK_F22 . . . . . . . . . . . . .	Number	 00000085h   
+VK_F23 . . . . . . . . . . . . .	Number	 00000086h   
+VK_F24 . . . . . . . . . . . . .	Number	 00000087h   
+VK_F2  . . . . . . . . . . . . .	Number	 00000071h   
+VK_F3  . . . . . . . . . . . . .	Number	 00000072h   
+VK_F4  . . . . . . . . . . . . .	Number	 00000073h   
+VK_F5  . . . . . . . . . . . . .	Number	 00000074h   
+VK_F6  . . . . . . . . . . . . .	Number	 00000075h   
+VK_F7  . . . . . . . . . . . . .	Number	 00000076h   
+VK_F8  . . . . . . . . . . . . .	Number	 00000077h   
+VK_F9  . . . . . . . . . . . . .	Number	 00000078h   
+VK_HELP  . . . . . . . . . . . .	Number	 0000002Fh   
+VK_HOME  . . . . . . . . . . . .	Number	 00000024h   
+VK_INSERT  . . . . . . . . . . .	Number	 0000002Dh   
+VK_LBUTTON . . . . . . . . . . .	Number	 00000001h   
+VK_LCONTROL  . . . . . . . . . .	Number	 000000A2h   
+VK_LEFT  . . . . . . . . . . . .	Number	 00000025h   
+VK_LMENU . . . . . . . . . . . .	Number	 000000A4h   
+VK_LSHIFT  . . . . . . . . . . .	Number	 000000A0h   
+VK_MENU  . . . . . . . . . . . .	Number	 00000012h   
+VK_MULTIPLY  . . . . . . . . . .	Number	 0000006Ah   
+VK_NEXT  . . . . . . . . . . . .	Number	 00000022h   
+VK_NUMLOCK . . . . . . . . . . .	Number	 00000090h   
+VK_NUMPAD0 . . . . . . . . . . .	Number	 00000060h   
+VK_NUMPAD1 . . . . . . . . . . .	Number	 00000061h   
+VK_NUMPAD2 . . . . . . . . . . .	Number	 00000062h   
+VK_NUMPAD3 . . . . . . . . . . .	Number	 00000063h   
+VK_NUMPAD4 . . . . . . . . . . .	Number	 00000064h   
+VK_NUMPAD5 . . . . . . . . . . .	Number	 00000065h   
+VK_NUMPAD6 . . . . . . . . . . .	Number	 00000066h   
+VK_NUMPAD7 . . . . . . . . . . .	Number	 00000067h   
+VK_NUMPAD8 . . . . . . . . . . .	Number	 00000068h   
+VK_NUMPAD9 . . . . . . . . . . .	Number	 00000069h   
+VK_PAUSE . . . . . . . . . . . .	Number	 00000013h   
+VK_PRINT . . . . . . . . . . . .	Number	 0000002Ah   
+VK_PRIOR . . . . . . . . . . . .	Number	 00000021h   
+VK_RBUTTON . . . . . . . . . . .	Number	 00000002h   
+VK_RCONTROL  . . . . . . . . . .	Number	 000000A3h   
+VK_RETURN  . . . . . . . . . . .	Number	 0000000Dh   
+VK_RIGHT . . . . . . . . . . . .	Number	 00000027h   
+VK_RMENU . . . . . . . . . . . .	Number	 000000A5h   
+VK_RSHIFT  . . . . . . . . . . .	Number	 000000A1h   
+VK_SCROLL  . . . . . . . . . . .	Number	 00000091h   
+VK_SEPARATER . . . . . . . . . .	Number	 0000006Ch   
+VK_SHIFT . . . . . . . . . . . .	Number	 00000010h   
+VK_SNAPSHOT  . . . . . . . . . .	Number	 0000002Ch   
+VK_SPACE . . . . . . . . . . . .	Number	 00000020h   
+VK_SUBTRACT  . . . . . . . . . .	Number	 0000006Dh   
+VK_TAB . . . . . . . . . . . . .	Number	 00000009h   
+VK_UP  . . . . . . . . . . . . .	Number	 00000026h   
+WINDOW_BUFFER_SIZE_EVENT . . . .	Number	 00000004h   
+WriteConsoleOutputCharacter  . .	Text   	 WriteConsoleOutputCharacterA
+WriteConsole . . . . . . . . . .	Text   	 WriteConsoleA
+age_prompt . . . . . . . . . . .	Byte	 00001865 _DATA	
+banner_msg . . . . . . . . . . .	Byte	 000015FE _DATA	
+black  . . . . . . . . . . . . .	Number	 00000000h   
+blue . . . . . . . . . . . . . .	Number	 00000001h   
+brown  . . . . . . . . . . . . .	Number	 00000006h   
+call_emerg_m . . . . . . . . . .	Byte	 00001A99 _DATA	
+call_normal_m  . . . . . . . . .	Byte	 00001AD5 _DATA	
+call_urgent_m  . . . . . . . . .	Byte	 00001AB7 _DATA	
+cancel_ok_m  . . . . . . . . . .	Byte	 00001CC4 _DATA	
+close_paren  . . . . . . . . . .	Byte	 00001A95 _DATA	
+colon_nl . . . . . . . . . . . .	Byte	 00001BD6 _DATA	
+cyan . . . . . . . . . . . . . .	Number	 00000003h   
+data_filename  . . . . . . . . .	Byte	 00001582 _DATA	
+db_full_m  . . . . . . . . . . .	Byte	 00001A0E _DATA	
+doc0_str . . . . . . . . . . . .	Byte	 0000150C _DATA	
+doc1_str . . . . . . . . . . . .	Byte	 0000152A _DATA	
+doc2_str . . . . . . . . . . . .	Byte	 00001543 _DATA	
+doc3_str . . . . . . . . . . . .	Byte	 0000155B _DATA	
+doc_already_m  . . . . . . . . .	Byte	 00001D45 _DATA	
+doc_assigned_m . . . . . . . . .	Byte	 00001D36 _DATA	
+doc_avail_m  . . . . . . . . . .	Byte	 00001D17 _DATA	
+doc_avail  . . . . . . . . . . .	Byte	 000000A8 _DATA	
+doc_busy_m . . . . . . . . . . .	Byte	 00001D27 _DATA	
+doc_hdr  . . . . . . . . . . . .	Byte	 00001CE0 _DATA	
+doc_names  . . . . . . . . . . .	DWord	 00001572 _DATA	
+doc_none_avail . . . . . . . . .	Byte	 00001D6F _DATA	
+doc_patient  . . . . . . . . . .	DWord	 000000AC _DATA	
+doc_to_pat_m . . . . . . . . . .	Byte	 00001D40 _DATA	
+emerg_count  . . . . . . . . . .	DWord	 0000001C _DATA	
+emerg_head . . . . . . . . . . .	DWord	 00000018 _DATA	
+emerg_lbl  . . . . . . . . . . .	Byte	 00001B85 _DATA	
+emerg_queue  . . . . . . . . . .	DWord	 00000020 _DATA	
+empty_lbl  . . . . . . . . . . .	Byte	 00001BDB _DATA	
+empty_str_m  . . . . . . . . . .	Byte	 0000197A _DATA	
+exit_bye . . . . . . . . . . . .	Byte	 00001FB8 _DATA	
+exit_msg . . . . . . . . . . . .	Byte	 00001F8F _DATA	
+exit . . . . . . . . . . . . . .	Text   	 INVOKE ExitProcess,0
+file_handle  . . . . . . . . . .	DWord	 00001594 _DATA	
+gender_prompt  . . . . . . . . .	Byte	 00001879 _DATA	
+gray . . . . . . . . . . . . . .	Number	 00000008h   
+green  . . . . . . . . . . . . .	Number	 00000002h   
+input_buf  . . . . . . . . . . .	Byte	 00001598 _DATA	
+inv_age_m  . . . . . . . . . . .	Byte	 000019A5 _DATA	
+inv_choice_m . . . . . . . . . .	Byte	 0000192E _DATA	
+inv_gender_m . . . . . . . . . .	Byte	 000019C4 _DATA	
+inv_num_m  . . . . . . . . . . .	Byte	 00001956 _DATA	
+inv_prio_m . . . . . . . . . . .	Byte	 000019E8 _DATA	
+lbl_age  . . . . . . . . . . . .	Byte	 00001BF6 _DATA	
+lbl_doc  . . . . . . . . . . . .	Byte	 00001C19 _DATA	
+lbl_gender . . . . . . . . . . .	Byte	 00001BFF _DATA	
+lbl_prio . . . . . . . . . . . .	Byte	 00001C0B _DATA	
+lbl_sep  . . . . . . . . . . . .	Byte	 00001BF2 _DATA	
+lbl_status . . . . . . . . . . .	Byte	 00001C25 _DATA	
+lbl_token  . . . . . . . . . . .	Byte	 00001BE7 _DATA	
+lbl_unassigned . . . . . . . . .	Byte	 00001C31 _DATA	
+lightBlue  . . . . . . . . . . .	Number	 00000009h   
+lightCyan  . . . . . . . . . . .	Number	 0000000Bh   
+lightGray  . . . . . . . . . . .	Number	 00000007h   
+lightGreen . . . . . . . . . . .	Number	 0000000Ah   
+lightMagenta . . . . . . . . . .	Number	 0000000Dh   
+lightRed . . . . . . . . . . . .	Number	 0000000Ch   
+load_none_m  . . . . . . . . . .	Byte	 00001F15 _DATA	
+load_ok_m  . . . . . . . . . . .	Byte	 00001EDF _DATA	
+magenta  . . . . . . . . . . . .	Number	 00000005h   
+menu_msg . . . . . . . . . . . .	Byte	 000016C4 _DATA	
+name_prompt  . . . . . . . . . .	Byte	 00001850 _DATA	
+next_patient_id  . . . . . . . .	DWord	 00000004 _DATA	
+next_token . . . . . . . . . . .	DWord	 00000008 _DATA	
+no_wait_msg  . . . . . . . . . .	Byte	 00001AF3 _DATA	
+normal_count . . . . . . . . . .	DWord	 0000007C _DATA	
+normal_head  . . . . . . . . . .	DWord	 00000078 _DATA	
+normal_lbl . . . . . . . . . . .	Byte	 00001BBB _DATA	
+normal_queue . . . . . . . . . .	DWord	 00000080 _DATA	
+not_found_m  . . . . . . . . . .	Byte	 00001C6D _DATA	
+not_waiting_m  . . . . . . . . .	Byte	 00001C91 _DATA	
+patient_count  . . . . . . . . .	DWord	 00000014 _DATA	
+patients . . . . . . . . . . . .	PATIENT	 000000BC _DATA	
+prio_prompt  . . . . . . . . . .	Byte	 00001890 _DATA	
+prio_str_e . . . . . . . . . . .	Byte	 00001C3C _DATA	
+prio_str_n . . . . . . . . . . .	Byte	 00001C4D _DATA	
+prio_str_u . . . . . . . . . . .	Byte	 00001C46 _DATA	
+queue_ftr  . . . . . . . . . . .	Byte	 00001B4E _DATA	
+queue_full_m . . . . . . . . . .	Byte	 00001A31 _DATA	
+queue_hdr  . . . . . . . . . . .	Byte	 00001B17 _DATA	
+red  . . . . . . . . . . . . . .	Number	 00000004h   
+reg_ok_1 . . . . . . . . . . . .	Byte	 00001A5D _DATA	
+reg_ok_2 . . . . . . . . . . . .	Byte	 00001A6E _DATA	
+reg_ok_3 . . . . . . . . . . . .	Byte	 00001A79 _DATA	
+save_end . . . . . . . . . . . .	Byte	 0000150C _DATA	
+save_err_m . . . . . . . . . . .	Byte	 00001F70 _DATA	
+save_magic . . . . . . . . . . .	DWord	 00000000 _DATA	
+save_ok_m  . . . . . . . . . . .	Byte	 00001F43 _DATA	
+save_start . . . . . . . . . . .	Byte	 00000000 _DATA	
+search_mode_p  . . . . . . . . .	Byte	 000018C9 _DATA	
+search_prompt  . . . . . . . . .	Byte	 000018F7 _DATA	
+stat_can_m . . . . . . . . . . .	Byte	 00001E82 _DATA	
+stat_dav_m . . . . . . . . . . .	Byte	 00001EA1 _DATA	
+stat_dbs_m . . . . . . . . . . .	Byte	 00001EC0 _DATA	
+stat_emg_m . . . . . . . . . . .	Byte	 00001E25 _DATA	
+stat_hdr . . . . . . . . . . . .	Byte	 00001D91 _DATA	
+stat_nrm_m . . . . . . . . . . .	Byte	 00001E63 _DATA	
+stat_reg_m . . . . . . . . . . .	Byte	 00001DC8 _DATA	
+stat_srv_m . . . . . . . . . . .	Byte	 00001DE7 _DATA	
+stat_str_c . . . . . . . . . . .	Byte	 00001C63 _DATA	
+stat_str_s . . . . . . . . . . .	Byte	 00001C5C _DATA	
+stat_str_w . . . . . . . . . . .	Byte	 00001C54 _DATA	
+stat_urg_m . . . . . . . . . . .	Byte	 00001E44 _DATA	
+stat_wait_m  . . . . . . . . . .	Byte	 00001E06 _DATA	
+tmp_age  . . . . . . . . . . . .	DWord	 000015F8 _DATA	
+tmp_gender . . . . . . . . . . .	Byte	 000015FC _DATA	
+tmp_name . . . . . . . . . . . .	Byte	 000015D8 _DATA	
+tmp_prio . . . . . . . . . . . .	Byte	 000015FD _DATA	
+total_cancelled  . . . . . . . .	DWord	 00000010 _DATA	
+total_served . . . . . . . . . .	DWord	 0000000C _DATA	
+urgent_count . . . . . . . . . .	DWord	 0000004C _DATA	
+urgent_head  . . . . . . . . . .	DWord	 00000048 _DATA	
+urgent_lbl . . . . . . . . . . .	Byte	 00001BA0 _DATA	
+urgent_queue . . . . . . . . . .	DWord	 00000050 _DATA	
+white  . . . . . . . . . . . . .	Number	 0000000Fh   
+wsprintf . . . . . . . . . . . .	Text   	 wsprintfA
+yellow . . . . . . . . . . . . .	Number	 0000000Eh   
+
+	   0 Warnings
+	   0 Errors
